@@ -75,6 +75,10 @@ _ITEM_KEYS = (
     "caption",
     "disclosures",
     "escalation",
+    # v0.2: the card's header severity and its numbered reasons; absent
+    # (None) on an unflagged item and on rows written before Foundry's deploy.
+    "severity",
+    "escalationReasons",
     "targets",
     "motion",
     "decidable",

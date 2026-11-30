@@ -21,6 +21,11 @@ export interface G1Item {
   caption: string;
   disclosures: string[];
   escalation: string | null;
+  /** v0.2: the card's header severity, the highest among the reasons; null
+   *  (or absent, before Foundry's deploy) when not flagged. */
+  severity?: G1Severity | null;
+  /** v0.2: the card's numbered list, in the card's order. */
+  escalationReasons?: G1Reason[] | null;
   /** Where it posts; an episode's tags. */
   targets: string[] | null;
   motion: { release: string; beat: string | null } | null;
@@ -28,6 +33,15 @@ export interface G1Item {
   decidable: boolean;
   hasStill: boolean;
   hasClip: boolean;
+}
+
+/** `unrated` is read as a possible block (foundry-g1-mirror.md v0.2). */
+export type G1Severity = 'block' | 'fix' | 'unrated';
+
+export interface G1Reason {
+  text: string;
+  rules: string[];
+  severity: G1Severity;
 }
 
 export const G1_NOTE_MAX = 500;

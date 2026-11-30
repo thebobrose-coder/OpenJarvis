@@ -228,6 +228,18 @@ def test_listing_is_signed_and_never_carries_the_links(mirror):
     assert body["items"][0]["headline"] == "A sample headline"
 
 
+def test_severity_and_reasons_pass_through_and_are_none_when_absent(mirror):
+    reasons = [{"text": "A sample reason", "rules": ["9"], "severity": "block"}]
+    flagged = _item(severity="block", escalationReasons=reasons)
+    patcher, _seen = _patched(_listing(flagged, _item(approvalId="ap-2")))
+    with patcher:
+        items = _client().get("/api/g1/approvals").json()["items"]
+    assert items[0]["severity"] == "block"
+    assert items[0]["escalationReasons"] == reasons
+    # A row from before the mirror's v0.2 deploy: both read as null.
+    assert items[1]["severity"] is None and items[1]["escalationReasons"] is None
+
+
 def test_every_route_refuses_other_hosts(mirror):
     client = _client("10.0.0.5")
     assert client.get("/api/g1/approvals").status_code == 403

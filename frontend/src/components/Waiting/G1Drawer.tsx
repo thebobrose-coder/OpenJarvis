@@ -3,7 +3,7 @@ import { Drawer } from '../shared/Drawer';
 import { Check, X } from 'lucide-react';
 import { Chip, Quiet, SmallButton } from '../shared/ui';
 import { useWaiting } from '../../lib/WaitingContext';
-import { G1_NOTE_MAX, decideG1, fetchG1, g1Media, type G1Item, type G1Outcome } from '../../lib/g1-api';
+import { G1_NOTE_MAX, decideG1, fetchG1, g1Media, type G1Item, type G1Outcome, type G1Severity } from '../../lib/g1-api';
 import { ago } from '../../lib/waiting-api';
 
 export const ALREADY = 'Already decided (Telegram or app)';
@@ -25,6 +25,56 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
       </span>
       {children}
     </div>
+  );
+}
+
+/** A flag's severity as the Telegram card names it (foundry-g1-mirror.md v0.2):
+ * block in the danger tone, unrated as a possible block, fix neutral. */
+export function SeverityChip({ severity }: { severity: G1Severity | null | undefined }) {
+  if (severity === 'block') return <Chip tone="error">block</Chip>;
+  if (severity === 'unrated')
+    return (
+      <Chip tone="warning" title="read as a possible block">
+        not rated
+      </Chip>
+    );
+  if (severity === 'fix') return <Chip tone="neutral">fix</Chip>;
+  return null;
+}
+
+/** The card's numbered reasons when the mirror carries them (v0.2), else the
+ * joined `escalation` paragraph as before. */
+function Compliance({ item }: { item: G1Item }) {
+  const reasons = Array.isArray(item.escalationReasons) ? item.escalationReasons.filter((r) => r && typeof r === 'object') : [];
+  if (reasons.length > 0) {
+    return (
+      <Field label="Compliance">
+        <ol className="pl-4 list-decimal flex flex-col gap-1" data-g1-reasons="">
+          {reasons.map((r, i) => {
+            const rules = Array.isArray(r.rules) ? r.rules : [];
+            return (
+              <li key={i}>
+                <span className="inline-flex flex-wrap items-center gap-1">
+                  <SeverityChip severity={r.severity} />
+                  {rules.length > 0 && (
+                    <span className="text-ui-11" style={{ color: 'var(--color-text-tertiary)' }}>
+                      {rules.length === 1 ? 'rule' : 'rules'} {rules.join(', ')}
+                    </span>
+                  )}
+                </span>{' '}
+                <span style={{ color: 'var(--color-text)' }}>{r.text}</span>
+              </li>
+            );
+          })}
+        </ol>
+      </Field>
+    );
+  }
+  if (!item.escalation) return null;
+  return (
+    <Field label="Compliance">
+      <span style={{ color: 'var(--color-error)' }}>{item.escalation}</span>
+    </Field>
   );
 }
 
@@ -103,6 +153,7 @@ export function G1View({
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-1.5">
         <Chip tone={item.decidable ? 'warning' : 'error'}>{item.gate}</Chip>
+        <SeverityChip severity={item.severity} />
         <Chip tone="accent">{item.propertyId}</Chip>
         <Chip tone="muted">{episode ? 'episode' : item.contentType ?? 'post'}</Chip>
         <span className="text-ui-11" style={{ color: 'var(--color-text-tertiary)' }}>
@@ -134,11 +185,7 @@ export function G1View({
           </ul>
         </Field>
       )}
-      {item.escalation && (
-        <Field label="Compliance">
-          <span style={{ color: 'var(--color-error)' }}>{item.escalation}</span>
-        </Field>
-      )}
+      <Compliance item={item} />
       {(item.targets ?? []).length > 0 && (
         <Field label={episode ? 'Tags' : 'Targets'}>
           <span className="flex flex-wrap gap-1">

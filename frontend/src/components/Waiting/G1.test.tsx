@@ -91,6 +91,55 @@ describe('the G1 drawer', () => {
     expect(view(item(), { kind: 'decided', status: 'REJECTED' })).toContain('Rejected.');
   });
 
+  describe('severity (mirror v0.2)', () => {
+    const flagged = (severity: G1Item['severity'], reasons: G1Item['escalationReasons'] = null) =>
+      view(item({ gate: 'G2', decidable: false, escalation: 'Joined sample reasons', severity, escalationReasons: reasons }));
+
+    it('block is a danger chip, unrated a warning read as a possible block, fix neutral', () => {
+      expect(flagged('block')).toMatch(/var\(--color-error\)[^>]*>block</);
+      const unrated = flagged('unrated');
+      expect(unrated).toContain('title="read as a possible block"');
+      expect(unrated).toMatch(/var\(--color-warning\)[^>]*>not rated</);
+      expect(flagged('fix')).toContain('>fix<');
+      expect(flagged('fix')).not.toMatch(/var\(--color-(error|warning)\)[^>]*>fix</);
+    });
+
+    it('null or absent severity draws no chip', () => {
+      for (const html of [flagged(null), view(item({ escalation: 'Joined sample reasons' }))]) {
+        expect(html).not.toMatch(/>(block|not rated|fix)</);
+      }
+    });
+
+    it('the reasons replace the joined paragraph, each with its severity and rule', () => {
+      const html = flagged('block', [
+        { text: 'A sample blocking reason', rules: ['9'], severity: 'block' },
+        { text: 'A sample fixable reason', rules: ['3', '4'], severity: 'fix' },
+        { text: 'A sample unrated reason', rules: [], severity: 'unrated' },
+      ]);
+      expect(html).toContain('<ol');
+      expect(html).not.toContain('Joined sample reasons');
+      const at = (s: string) => html.indexOf(s);
+      expect(at('A sample blocking reason')).toBeLessThan(at('A sample fixable reason'));
+      expect(at('A sample fixable reason')).toBeLessThan(at('A sample unrated reason'));
+      expect(html).toContain('rule 9');
+      expect(html).toContain('rules 3, 4');
+      expect(html.match(/>block</g)).toHaveLength(2); // header + first reason
+      expect(html).toContain('>not rated<');
+      // Deciding is unchanged: G2 still says Telegram.
+      expect(html).toContain('Decide in Telegram');
+    });
+
+    it('a row with only escalation reads as before', () => {
+      const before = view(item({ gate: 'G2', decidable: false, escalation: 'Joined sample reasons' }));
+      const html = view(item({ gate: 'G2', decidable: false, escalation: 'Joined sample reasons', severity: null, escalationReasons: null }));
+      expect(html).toBe(before);
+      expect(html).toContain('Joined sample reasons');
+      expect(html).not.toContain('<ol');
+      // An empty or malformed list falls back to the paragraph too.
+      expect(view(item({ gate: 'G2', decidable: false, escalation: 'Joined sample reasons', escalationReasons: [] }))).toBe(before);
+    });
+  });
+
   it('counts the hours left in the 24 h window', () => {
     expect(expiresLabel('2026-10-24T08:30:00Z', NOW)).toBe('expires in 30 min');
     expect(expiresLabel('2026-10-24T07:00:00Z', NOW)).toBe('expired');
