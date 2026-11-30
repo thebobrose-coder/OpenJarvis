@@ -989,6 +989,16 @@ mark is through it, as on the Trading page). Entry, mark, stop and days held
 are on hover; the full table and order activity stay on the Trading page. A
 position without a mark shows its product, side and size alone.
 
+**Dispatch: a store recommendation's order lists the pages behind its counts.**
+Hermes now attaches to an open recommendation the pages behind the audit counts
+it rests on (`audit_pages`, contract v1.32.5). When Dispatch writes a work order
+for such a recommendation, that list goes at the end of the order's context,
+under "Pages behind the counts (from the latest audit)", exactly as Hermes wrote
+it. If it would push the order past its 8,000-character limit, whole lines are
+dropped from the end of the list and a closing line says how many. The
+recommendation's own text is never cut. A recommendation without the field is
+dispatched as before.
+
 **Commerce: recommendations on a store's focus line list first.** Hermes marks
 a recommendation whose target is on the store's current focus line
 (`focus_line`, contract v1.31.7). The open list now sorts by priority, then the
