@@ -989,6 +989,15 @@ mark is through it, as on the Trading page). Entry, mark, stop and days held
 are on hover; the full table and order activity stay on the Trading page. A
 position without a mark shows its product, side and size alone.
 
+**Waiting: the post-approval drawer says how serious a compliance flag is.**
+When Foundry marks a flagged post or episode with a severity (mirror contract
+v0.2), the drawer shows it as a chip beside the gate: "block" in red, "not
+rated" in amber (hover: read as a possible block), "fix" in a neutral tone. The
+flag's reasons become a numbered list, each line with its severity and the rule
+it cites, in place of the single compliance paragraph. A post without these
+fields reads as before, and deciding is unchanged: a G2 post is still decided
+in Telegram.
+
 **Dispatch: a store recommendation's order lists the pages behind its counts.**
 Hermes now attaches to an open recommendation the pages behind the audit counts
 it rests on (`audit_pages`, contract v1.32.5). When Dispatch writes a work order
