@@ -752,19 +752,38 @@ def x402_items(status: dict[str, Any] | None, now: datetime) -> list[dict[str, A
     ]
 
 
+# Mirror v0.2.1: a flagged card's severity, and the order its rows list in
+# (block, then unrated, then fix, then none; hq 0024, 2026-11-30).
+G1_SEVERITY_RANK = {"block": 0, "unrated": 1, "fix": 2}
+G1_SEVERITY_WORDS = {
+    "block": "BLOCK",
+    "unrated": "not rated (read as a possible block)",
+    "fix": "fix only",
+}
+
+
 def g1_items(listing: dict[str, Any]) -> list[dict[str, Any]]:
     """The mirror's rows as "Waiting on you" rows: the card's headline, never
-    its links. G2 rows are listed for reading; they're decided in Telegram."""
+    its links. G2 rows are listed for reading; they're decided in Telegram.
+    A flagged row carries its ``severity`` and names it in the detail line;
+    rows sort block, unrated, fix, then none, each group in the mirror's order."""
     rows = []
     for item in listing.get("items") or []:
         episode = item.get("contentType") == "episode"
         decidable = bool(item.get("decidable"))
         title = item.get("headline") or item.get("executionName") or "Approval"
-        detail = (
-            "G2: compliance flagged, decide in Telegram"
-            if not decidable
-            else ("Episode for YouTube" if episode else item.get("contentType"))
-        )
+        severity = item.get("severity")
+        if severity not in G1_SEVERITY_RANK:
+            severity = None
+        if decidable:
+            detail = "Episode for YouTube" if episode else item.get("contentType")
+        elif severity:
+            detail = (
+                f"G2: compliance flagged, {G1_SEVERITY_WORDS[severity]},"
+                " decide in Telegram"
+            )
+        else:
+            detail = "G2: compliance flagged, decide in Telegram"
         rows.append(
             {
                 "kind": "g1",
@@ -778,9 +797,11 @@ def g1_items(listing: dict[str, Any]) -> list[dict[str, Any]]:
                 "priority": 1 if decidable else None,
                 "link": None,
                 "opens": "g1",
+                "severity": severity,
             }
         )
-    return rows
+    # sorted() is stable: each severity keeps the mirror's order.
+    return sorted(rows, key=lambda r: G1_SEVERITY_RANK.get(r["severity"], 3))
 
 
 async def _g1() -> tuple[dict[str, Any] | None, str | None]:

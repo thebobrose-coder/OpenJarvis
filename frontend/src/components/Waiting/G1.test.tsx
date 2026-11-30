@@ -1,9 +1,9 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ALREADY, G1View, expiresLabel } from './G1Drawer';
-import { isOpenable } from './WaitingListView';
+import { WaitingListView, isOpenable } from './WaitingListView';
 import { decideG1, type G1Item, type G1Outcome } from '../../lib/g1-api';
-import { KIND_LABEL, groupItems, type WaitingItem } from '../../lib/waiting-api';
+import { FLAGGED_LABEL, KIND_LABEL, groupItems, type WaitingItem } from '../../lib/waiting-api';
 
 // The app store (via WaitingContext) reads localStorage when it loads; node has none.
 vi.hoisted(() => {
@@ -167,6 +167,73 @@ describe('G1 rows in "Waiting on you"', () => {
     const groups = groupItems({ items: [row, x402], counts: { total: 2, g1: 1, x402: 1 } });
     expect(groups.map((g) => g.kind)).toEqual(['x402', 'g1']);
     expect(KIND_LABEL.g1).toBe('Posts to approve (G1)');
+  });
+});
+
+describe('flagged approvals lead "Waiting on you"', () => {
+  const g1 = (id: string, severity?: WaitingItem['severity']): WaitingItem => ({
+    kind: 'g1',
+    id,
+    source_feed: 'g1_mirror',
+    scope: 'alpha',
+    title: `Sample ${id}`,
+    detail: 'G2: compliance flagged, decide in Telegram',
+    created_at: '2026-10-24T06:00:00Z',
+    due: '2026-10-25T06:00:00Z',
+    priority: null,
+    link: null,
+    opens: 'g1',
+    lane: 'act',
+    ...(severity === undefined ? {} : { severity }),
+  });
+  const hermes = (kind: WaitingItem['kind'], id: string): WaitingItem => ({
+    ...g1(id),
+    kind,
+    source_feed: 'sample_feed',
+    opens: undefined,
+    link: { page: '/sample', focus: null },
+  });
+  // Server order on purpose out of severity order: the page sorts the flagged group.
+  const items = [
+    hermes('x402', 'kill'),
+    hermes('decision', 'd1'),
+    g1('fix', 'fix'),
+    g1('unrated', 'unrated'),
+    g1('plain', null),
+    g1('block', 'block'),
+    g1('old'),
+  ];
+  const w = { items, counts: { total: items.length, x402: 1, decision: 1, g1: 5 } };
+  const ids = (gs: ReturnType<typeof groupItems>) => gs.map((g) => [g.key, g.items.map((i) => i.id)]);
+
+  it('block then unrated lead the lane, ahead of Hermes rows; fix and none stay in the G1 group', () => {
+    for (const groups of [groupItems(w), groupItems(w, 'act')]) {
+      expect(ids(groups)).toEqual([
+        ['g1-flagged', ['block', 'unrated']],
+        ['x402', ['kill']],
+        ['g1', ['fix', 'plain', 'old']],
+        ['decision', ['d1']],
+      ]);
+      expect(groups[0].label).toBe(FLAGGED_LABEL);
+      // Counts: nothing counted twice, the total unchanged.
+      expect(groups.reduce((n, g) => n + g.count, 0)).toBe(items.length);
+    }
+  });
+
+  it('rows with no severity field group exactly as today', () => {
+    const plain = { items: [hermes('x402', 'kill'), g1('a'), g1('b')], counts: { total: 3, x402: 1, g1: 2 } };
+    expect(ids(groupItems(plain))).toEqual([
+      ['x402', ['kill']],
+      ['g1', ['a', 'b']],
+    ]);
+  });
+
+  it('the list draws the flagged group first with its own key', () => {
+    const html = renderToStaticMarkup(
+      <WaitingListView groups={groupItems(w, 'act')} stale={[]} now={NOW} onOpen={() => undefined} actions={{ status: {}, onDispatch: () => undefined, onSnooze: () => undefined }} />,
+    );
+    expect(html.indexOf('data-group="g1-flagged"')).toBeLessThan(html.indexOf('data-group="x402"'));
+    expect(html).toContain(FLAGGED_LABEL);
   });
 });
 

@@ -382,6 +382,67 @@ def test_g1_rows_join_the_waiting_list_without_links(mirror, monkeypatch):
     assert out["sources"]["g1_mirror"]["generated_at"] == "2026-10-24T06:30:00Z"
 
 
+def _g2(approval_id, **over):
+    return _item(approvalId=approval_id, gate="G2", decidable=False, **over)
+
+
+def test_g1_rows_sort_block_unrated_fix_then_none():
+    listing = {
+        "items": [
+            _item(approvalId="ap-g1"),  # decidable G1, no severity
+            _g2("ap-fix", severity="fix"),
+            _g2("ap-none-g2"),  # an old row: no severity field at all
+            _g2("ap-unrated", severity="unrated"),
+            _g2("ap-block-1", severity="block"),
+            _item(approvalId="ap-g1-b", severity=None),
+            _g2("ap-block-2", severity="block"),
+            _g2("ap-odd", severity="sample-unknown"),
+        ]
+    }
+    rows = wr.g1_items(listing)
+    assert [r["id"] for r in rows] == [
+        "ap-block-1",
+        "ap-block-2",
+        "ap-unrated",
+        "ap-fix",
+        "ap-g1",
+        "ap-none-g2",
+        "ap-g1-b",
+        "ap-odd",
+    ]
+    by = {r["id"]: r for r in rows}
+    assert by["ap-block-1"]["severity"] == "block"
+    assert by["ap-odd"]["severity"] is None
+    assert by["ap-none-g2"]["severity"] is None
+
+
+def test_g2_detail_names_the_severity():
+    rows = {
+        r["id"]: r["detail"]
+        for r in wr.g1_items(
+            {
+                "items": [
+                    _g2("b", severity="block"),
+                    _g2("u", severity="unrated"),
+                    _g2("f", severity="fix"),
+                    _g2("n", severity=None),
+                    _g2("old"),
+                    _item(approvalId="g1"),
+                ]
+            }
+        )
+    }
+    assert rows["b"] == "G2: compliance flagged, BLOCK, decide in Telegram"
+    assert rows["u"] == (
+        "G2: compliance flagged, not rated (read as a possible block),"
+        " decide in Telegram"
+    )
+    assert rows["f"] == "G2: compliance flagged, fix only, decide in Telegram"
+    # No severity: the line is as it was before the mirror's v0.2.
+    assert rows["n"] == rows["old"] == "G2: compliance flagged, decide in Telegram"
+    assert rows["g1"] == "short"
+
+
 def test_waiting_without_g1_config_has_no_g1_source(monkeypatch):
     async def none():
         return None, "off"

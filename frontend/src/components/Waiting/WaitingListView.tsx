@@ -336,7 +336,7 @@ export function WaitingListView({
           shownAll += shown.length;
           const more = g.count - shown.length;
           return (
-            <section key={g.kind} data-group={g.kind}>
+            <section key={g.key} data-group={g.key}>
               <h3
                 className="flex items-center justify-between text-ui-10-5 uppercase tracking-wide px-2 mb-0.5"
                 style={{ color: 'var(--color-text-tertiary)' }}

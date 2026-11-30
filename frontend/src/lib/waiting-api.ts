@@ -66,6 +66,9 @@ export interface WaitingItem {
   hermes_page?: string | null;
   /** v1.23, `patch_class` only: the evidence Dispatch writes into the order. */
   examples?: PatchExample[];
+  /** `g1` only (mirror v0.2.1): a flagged card's severity; null or absent
+   *  when not flagged or before Foundry's deploy. */
+  severity?: 'block' | 'unrated' | 'fix' | null;
 }
 
 export interface PatchExample {
@@ -255,6 +258,8 @@ export const tickDecision = (box: Pick<DecisionBox, 'file' | 'line' | 'hash'>, n
 
 export interface WaitingGroup {
   kind: string;
+  /** Unique per group; differs from `kind` only for the flagged-approvals group. */
+  key: string;
   label: string;
   /** The uncapped count for the kind (Hermes caps its items at 200). */
   count: number;
@@ -263,26 +268,42 @@ export interface WaitingGroup {
 
 export const laneOf = (item: Pick<WaitingItem, 'lane'>): Lane => item.lane ?? 'act';
 
+/** A Foundry approval flagged `block`, then `unrated` (read as a possible
+ * block), leads its lane ahead of every other row (hq 0024, 2026-11-30). */
+const FLAGGED_RANK: Record<string, number> = { block: 0, unrated: 1 };
+export const FLAGGED_LABEL = 'Flagged posts (G2): block first';
+
 /** Rows grouped by kind in KIND_ORDER (unknown kinds last); empty groups
  * dropped. With a lane, only that lane's rows, counted as listed: a kind's
- * uncapped count spans lanes, so it only applies to the whole list. */
+ * uncapped count spans lanes, so it only applies to the whole list. G1 rows
+ * flagged block or unrated are pulled out into one group at the very top,
+ * blocks first; the other G1 rows stay in their own group, in order. */
 export function groupItems(w: Pick<Waiting, 'items' | 'counts'> | null, lane?: Lane): WaitingGroup[] {
   if (!w) return [];
   const byKind = new Map<string, WaitingItem[]>();
+  const flagged: WaitingItem[] = [];
   for (const item of w.items) {
     if (lane && laneOf(item) !== lane) continue;
+    if (item.kind === 'g1' && item.severity != null && Object.prototype.hasOwnProperty.call(FLAGGED_RANK, item.severity)) {
+      flagged.push(item);
+      continue;
+    }
     const list = byKind.get(item.kind) ?? [];
     list.push(item);
     byKind.set(item.kind, list);
   }
+  // Array sort is stable: each severity keeps the server's order.
+  flagged.sort((a, b) => FLAGGED_RANK[a.severity!] - FLAGGED_RANK[b.severity!]);
   const kinds = [...KIND_ORDER, ...[...byKind.keys()].filter((k) => !KIND_ORDER.includes(k as WaitingKind))];
-  return kinds
-    .map((kind) => {
-      const items = byKind.get(kind) ?? [];
-      const count = lane ? items.length : Math.max(w.counts[kind] ?? 0, items.length);
-      return { kind, label: KIND_LABEL[kind] ?? kind, count, items };
-    })
-    .filter((g) => g.count > 0);
+  const groups = kinds.map((kind) => {
+    const items = byKind.get(kind) ?? [];
+    // The flagged rows are counted in their own group, not twice.
+    const uncapped = (w.counts[kind] ?? 0) - (kind === 'g1' ? flagged.length : 0);
+    const count = lane ? items.length : Math.max(uncapped, items.length);
+    return { kind, key: kind, label: KIND_LABEL[kind] ?? kind, count, items };
+  });
+  const top = flagged.length > 0 ? [{ kind: 'g1', key: 'g1-flagged', label: FLAGGED_LABEL, count: flagged.length, items: flagged }] : [];
+  return [...top, ...groups].filter((g) => g.count > 0);
 }
 
 /** A studio episode id (a ULID), as `components/Content/episodes.ts` knows it. */
