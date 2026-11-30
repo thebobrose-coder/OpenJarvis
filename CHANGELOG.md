@@ -989,6 +989,14 @@ mark is through it, as on the Trading page). Entry, mark, stop and days held
 are on hover; the full table and order activity stay on the Trading page. A
 position without a mark shows its product, side and size alone.
 
+**Waiting: a post flagged "block" is at the top of the list.** A Foundry post
+or episode that compliance flagged as a block now sits in a group of its own at
+the very top of "Waiting on you", ahead of everything else, with "not rated"
+flags (read as a possible block) right after it. Its line says the severity
+("BLOCK", "not rated", "fix only"). Other posts and every other row keep their
+order, and the bell's count is unchanged. Nothing changes until Foundry sends
+the severity.
+
 **Waiting: the post-approval drawer says how serious a compliance flag is.**
 When Foundry marks a flagged post or episode with a severity (mirror contract
 v0.2), the drawer shows it as a chip beside the gate: "block" in red, "not
