@@ -223,6 +223,39 @@ def example_blocks(examples: Any) -> list[str]:
     return out
 
 
+PAGES_HEADING = "Pages behind the counts (from the latest audit):"
+
+
+def pages_block(audit_pages: Any, room: int) -> list[str]:
+    """A rec's ``audit_pages`` (v1.32.5, hq 0027) as lines for the order's
+    ``context``, as Hermes wrote it: never edited, reordered or summarised.
+    ``room`` is what is left of ``CONTEXT_MAX`` after the lines before it.
+    When the block won't fit, whole lines are dropped from its end and one
+    closing line says how many; the lines before it are never touched."""
+    if not isinstance(audit_pages, str) or not audit_pages.strip():
+        return []
+    body = audit_pages.strip("\n").split("\n")
+    head = ["", PAGES_HEADING]
+
+    def size(lines: list[str]) -> int:
+        # Each line costs its length plus the newline that joins it on.
+        return sum(len(s) + 1 for s in lines)
+
+    if size(head + body) <= room:
+        return head + body
+    kept = list(body)
+    while kept:
+        kept.pop()
+        dropped = len(body) - len(kept)
+        note = (
+            f"({dropped} more line{'s' if dropped != 1 else ''} dropped: the"
+            f" order's text is capped at {CONTEXT_MAX} characters)"
+        )
+        if size(head + kept + [note]) <= room:
+            return head + kept + [note]
+    return []
+
+
 def build_order(
     row: dict[str, Any],
     rec: dict[str, Any] | None,
@@ -293,6 +326,9 @@ def build_order(
     ]
     if kind == "patch_class":
         lines += example_blocks(row.get("examples"))
+    if kind == "rec":
+        room = CONTEXT_MAX - len("\n".join(lines))
+        lines += pages_block((rec or {}).get("audit_pages"), room)
     context = "\n".join(lines)
     return {
         "id": new_id(goal, now),

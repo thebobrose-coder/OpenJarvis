@@ -244,6 +244,10 @@ export interface LedgerItem {
   route?: RecRoute;
   /** v1.31.7: the rec targets the store's focus line; absent means false. */
   focus_line?: boolean;
+  /** v1.32.5, open recs: the pages behind the audit counts the rec rests on,
+   *  as Hermes wrote them; null when it rests on none. Dispatch appends it to
+   *  the order's context server-side; the page doesn't render it. */
+  audit_pages?: string | null;
 }
 
 export interface EcomRecommendations extends FeedMeta {

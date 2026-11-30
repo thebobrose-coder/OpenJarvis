@@ -147,6 +147,90 @@ def test_a_delegate_rec_writes_a_schema_valid_operator_order(queue):
     assert body["decided"] is True
 
 
+PAGES = (
+    "missing_meta (3 pages):\n"
+    "  /products/sample-one\n"
+    "  /products/sample-two\n"
+    "  /collections/sample\n"
+    "thin_copy (1 page):\n"
+    "  /pages/sample-about"
+)
+
+
+def _rec_order(queue, monkeypatch, audit_pages):
+    rec = {**LEDGER["open"][0], "audit_pages": audit_pages}
+
+    async def feed(_name):
+        return {"open": [rec]}
+
+    monkeypatch.setattr(cr, "get_feed", feed)
+    r = _client().post("/api/dispatch", json=REC)
+    assert r.status_code == 200, r.text
+    order = json.loads(_pending(queue["root"])[0].read_text(encoding="utf-8"))
+    jsonschema.validate(order, SCHEMA)
+    return order
+
+
+def test_a_rec_with_audit_pages_ends_its_context_with_the_block(queue, monkeypatch):
+    order = _rec_order(queue, monkeypatch, PAGES)
+    assert order["context"].endswith(f"\n\n{dr.PAGES_HEADING}\n{PAGES}")
+    assert "Rewrite the intro in the sample voice." in order["goal"]
+
+
+def test_a_rec_without_audit_pages_orders_as_before(queue, monkeypatch):
+    before = _rec_order(queue, monkeypatch, None)
+    assert dr.PAGES_HEADING not in before["context"]
+    assert before["context"] == "\n".join(
+        [
+            "source_feed: ecom_recommendations",
+            "scope: store-a",
+            "row: approvals:rec:abc123abc123",
+            "page: /commerce focus: abc123abc123",
+        ]
+    )
+
+
+def test_a_block_past_the_limit_drops_whole_lines_from_its_end(queue, monkeypatch):
+    lines = [f"  /products/sample-{n:04d}-{'x' * 60}" for n in range(200)]
+    order = _rec_order(
+        queue, monkeypatch, "missing_meta (200 pages):\n" + "\n".join(lines)
+    )
+    ctx = order["context"]
+    assert len(ctx) <= dr.CONTEXT_MAX
+    assert not ctx.endswith("…")
+    head, block = ctx.split(f"\n\n{dr.PAGES_HEADING}\n", 1)
+    # The lines before the block are whole.
+    assert head.startswith("source_feed: ecom_recommendations")
+    assert head.endswith("page: /commerce focus: abc123abc123")
+    kept = block.split("\n")
+    note = kept.pop()
+    # Every kept line is one of Hermes's, unchanged and in order.
+    assert kept == (["missing_meta (200 pages):"] + lines)[: len(kept)]
+    dropped = 201 - len(kept)
+    assert dropped > 0
+    assert note == (
+        f"({dropped} more lines dropped: the order's text is capped at"
+        f" {dr.CONTEXT_MAX} characters)"
+    )
+    # The rec's action is whole in the goal.
+    assert "Action: Rewrite the intro in the sample voice." in order["goal"]
+
+
+def test_pages_block_fits_exactly_and_tolerates_bad_shapes():
+    assert dr.pages_block(None, 8000) == []
+    assert dr.pages_block("", 8000) == []
+    assert dr.pages_block(["a"], 8000) == []
+    block = dr.pages_block("a\nb", 8000)
+    assert block == ["", dr.PAGES_HEADING, "a", "b"]
+    text = "\n".join(["x" * 200] * 3)
+    full = dr.pages_block(text, 8000)
+    exact = sum(len(s) + 1 for s in full)
+    assert dr.pages_block(text, exact) == full
+    one_short = dr.pages_block(text, exact - 1)
+    assert one_short[:-1] == full[:-1]
+    assert one_short[-1].startswith("(1 more line dropped:")
+
+
 def test_scope_is_clamped_while_edit_scope_is_off(queue):
     body = _client().post("/api/dispatch", json=REC).json()
     assert body["scope"] == "read-only"
