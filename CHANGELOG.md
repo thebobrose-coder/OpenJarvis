@@ -972,6 +972,39 @@ angle on the clipboard.
   config (`[desks] OUTREACH_BRANDS`). Every `/api/outreach/*` route answers
   loopback only.
 
+**The self-running correction lane** (hq 0034 D1, D2, D4; contract v1.34,
+Foundry mirror v0.3). Four pieces, each inert until its other side ships:
+
+- **Fix classes turn auto-apply on by themselves.** The auto-fix policy file
+  gains the operator's `standing` block: the families (`code`, `foundry-copy`,
+  `model-copy`) whose eligible classes may flip without a click. The server
+  writes the block once, on the first start after this build, and Fixes →
+  Fix classes shows it as three checkboxes. A job in the server (no model)
+  checks the fixes feed every 15 minutes and, once per new document, raises
+  each eligible class of a ticked family that was demoted fewer than twice in
+  30 days, through the same Raise as the button, marked
+  `flipped_by: "standing"`. It never lowers a class, changes the block or
+  creates the file. Each self-flip is a line under Filed and a "standing rule"
+  chip on the class. Nothing flips until Hermes's feed carries `family`.
+- **Edit orders, reviewed before they land.** A Foundry row on the Dispatch tab
+  offers **Investigate** (read-only, as before) and **Fix on a branch**; a
+  rec's finished investigation offers **Build it** in its report, which writes
+  an edit order carrying the report's summary. A finished edit order is a
+  **Review** row in For you: its report shows the summary, what changed and
+  the diff, with **Merge** and **Discard** behind a two-step confirm. The
+  click writes `merge-<id>.ok` or `discard-<id>.ok` for the dispatcher, which
+  merges into Foundry's `main` locally (nothing is pushed or deployed) or says
+  why not; a refused merge shows its reason and offers Merge again, and a
+  merged branch moves to Filed as "Merged <commit>". Fix on a branch and
+  Build it are behind `[dispatch] edit_scope`, which ships **off**.
+- **Work-order state on rows.** An item Hermes has started an order for reads
+  "investigating", then "plan ready" with a link to the report. A blocked
+  order that Hermes started is listed under Filed, not For you, unless it names
+  something for the operator to do.
+- **The standing G1 approval.** A post that will publish under the operator's
+  standing approval says "Publishes HH:MM under your standing approval" with
+  the time left, above the card. Approve and Reject work as before.
+
 ### Changed
 
 **Upstream sync, 2026-11-30** (hq 0013; upstream `ac4feda0`, 198 commits since

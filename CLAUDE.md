@@ -15,8 +15,16 @@ checkout, its own session). Build views over Hermes data, never pipelines.
 - Write routes only use the bridge's own patterns: flag files (refresh, decisions, stage
   moves) or the operator token (`HERMES_FIX_TOKEN_FILE`, `HERMES_AUTOFIX_POLICY_FILE`).
   The token file path is local config: never print it, never commit it.
-- Never exercise a live write (decision, confirm, revert, refresh, re-check, tier flip)
-  without the operator present. Test write routes against a mocked bridge only.
+- Never exercise a live write (decision, confirm, revert, refresh, re-check, tier flip,
+  a standing-rule toggle, Fix on a branch, Build it, Merge, Discard) without the
+  operator present. Test write routes against a mocked bridge only.
+- The self-running lane (hq 0034): `fixes_routes.py` owns the policy file. Every write
+  keeps the keys it does not change (`standing`, other classes, hand edits); the
+  self-flip job (`standing_flip_loop`, started by `jarvis serve` only) goes through
+  `raise_class` and never lowers a class, edits `standing` or creates the file. Under
+  `_data\workorders\approvals\` the app writes only `merge-<id>.ok` and
+  `discard-<id>.ok`. Edit orders are Foundry-only and stay behind `[dispatch]
+  edit_scope`, which hq turns on, never this session.
 - Contract: `hq/contracts/openjarvis-hermes.md` in the private workspace. Never edit
   workspace files from here, except appending `## Result` to an inbox brief.
 
