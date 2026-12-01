@@ -381,6 +381,15 @@ export interface AutoFix {
   applied_at: string;
 }
 
+/** v1.34.1 (hq 0034 D1): one line per class that turned auto-apply on or
+ * off, beside `auto_fixes` in the general digest. Not a patch: no Revert. */
+export interface AutoFixNote {
+  kind: 'on' | 'off';
+  line: string;
+  fix_class?: FixClass | null;
+  at?: string | null;
+}
+
 export type FixAction = 'approve' | 'edit' | 'reject' | 'revert' | 'confirm';
 
 /** The statuses each action is offered on (0011 §7, contract v1.3.3). */

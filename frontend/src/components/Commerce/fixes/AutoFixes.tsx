@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { RotateCcw } from 'lucide-react';
-import { fetchCatalogFixes, fixRequest, postFix, ruleLabel, type AutoFix, type FixStatus } from '../../../lib/fixes-api';
+import { fetchCatalogFixes, fixRequest, postFix, ruleLabel, type AutoFix, type AutoFixNote, type FixStatus } from '../../../lib/fixes-api';
 import { runDecision } from '../../../hooks/useCatalogFixes';
 import { Chip, ExtIcon, ExtLink, SmallButton } from '../../shared/ui';
 import { shortDateTime } from '../format';
@@ -83,6 +83,23 @@ export function AutoFixesList({
         })}
       </ul>
     </section>
+  );
+}
+
+/** The digest's auto-apply lines (v1.34.1, hq 0034 D1): a class that turned
+ * auto-apply on or off, as Hermes wrote the line. Plain text under the brief:
+ * no Revert, and never in the "fixes applied" count. Pure. */
+export function AutoFixNotes({ notes }: { notes?: AutoFixNote[] | null }) {
+  const lines = (notes ?? []).filter((n) => n && typeof n.line === 'string' && n.line.trim());
+  if (!lines.length) return null;
+  return (
+    <ul className="flex flex-col gap-0.5 text-ui-12" data-auto-fix-notes>
+      {lines.map((n, i) => (
+        <li key={`${n.at ?? ''}-${i}`} data-auto-fix-note={n.kind} style={{ color: n.kind === 'off' ? 'var(--color-warning)' : 'var(--color-text-secondary)' }}>
+          {n.line}
+        </li>
+      ))}
+    </ul>
   );
 }
 

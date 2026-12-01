@@ -162,6 +162,29 @@ def test_general_passes_auto_fixes_through(tmp_path):
         assert client.get("/api/digest").json()["auto_fixes"] == []
 
 
+def test_general_passes_auto_fix_notes_beside_auto_fixes(tmp_path):
+    cls = {"store": "store-a", "rule": "4", "field": "descriptionHtml"}
+    on = {
+        "kind": "on",
+        "line": "Auto-apply on: Store A 4 (code, 6 verified)",
+        "fix_class": cls,
+        "at": "2026-01-02T05:10:00Z",
+    }
+    off = {**on, "kind": "off", "line": "Auto-apply off: Store A 4 (failed verify)"}
+    payload = _payload()
+    payload["data"]["auto_fix_notes"] = [on, off, {"kind": "other", "line": "x"}, "x"]
+    client, patcher = _client(lambda r: httpx.Response(200, json=payload), tmp_path)
+    with patcher:
+        body = client.get("/api/digest").json()
+    # The notes are their own list: never a patch, so never in auto_fixes.
+    assert body["auto_fix_notes"] == [on, off] and body["auto_fixes"] == []
+
+    dr._cache.clear()
+    client, patcher = _client(lambda r: httpx.Response(200, json=_payload()), tmp_path)
+    with patcher:
+        assert client.get("/api/digest").json()["auto_fix_notes"] == []
+
+
 def test_yesterdays_document_is_404(tmp_path, tts_calls):
     payload = _payload(generated_at=_stamp(timedelta(days=2)))
     client, patcher = _client(lambda r: httpx.Response(200, json=payload), tmp_path)

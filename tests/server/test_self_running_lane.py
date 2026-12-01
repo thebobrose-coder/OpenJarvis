@@ -588,13 +588,13 @@ def test_a_blocked_order_hermes_started_is_filed_unless_it_needs_the_operator(
 ):
     root = listing["root"]
 
-    def blocked(name, **claude):
+    def blocked(name, issued="hermes", **claude):
         doc = {
             "id": name,
             "status": "blocked",
             "dispatchedAt": _iso(NOW),
             "finishedAt": _iso(NOW - timedelta(hours=1)),
-            "issuedBy": "hermes",
+            "issuedBy": issued,
             "repo": "foundry",
             "scope": "read-only",
             "reason": "could not read the sample file",
@@ -604,23 +604,54 @@ def test_a_blocked_order_hermes_started_is_filed_unless_it_needs_the_operator(
 
     quiet = "wo-20260101-sample-quiet-order-aaaaaa"
     needs = "wo-20260101-sample-needs-order-bbbbbb"
-    ruled = "wo-20260101-sample-ruled-order-cccccc"
-    blocked(quiet)
-    blocked(needs, needsHuman="Grant the sample scope")
-    blocked(ruled, needsHuman="Grant the sample scope")
+    plain = "wo-20260101-sample-plain-order-cccccc"
+    mine = "wo-20260101-sample-mine-order-dddddd"
+    blocked(quiet)  # no needsHuman at all
+    blocked(needs, needsHuman="DECIDE whether to rewrite or unpublish the post")
+    # A needsHuman line that names no operator action is still filed.
+    blocked(plain, needsHuman="The sample file was not in the run's tree")
+    # An operator-issued blocked report keeps today's lane, whatever it says.
+    blocked(mine, issued="operator", needsHuman="The sample file was missing")
 
     async def hermes():
-        item = {**REC, "lane": "fyi", "workorder": {"id": ruled, "state": "blocked"}}
+        item = {**REC, "lane": "fyi", "workorder": {"id": plain, "state": "blocked"}}
         return {"counts": {}, "items": [item]}, None
 
     monkeypatch.setattr(wr, "_hermes", hermes)
     body = _waiting()
-    assert [i["id"] for i in body["items"] if i["kind"] == "workorder"] == [needs]
-    assert sorted(r["id"] for r in body["filed"]["blocked"]) == sorted([quiet, ruled])
+    rows = sorted(i["id"] for i in body["items"] if i["kind"] == "workorder")
+    assert rows == sorted([needs, mine])
+    assert sorted(r["id"] for r in body["filed"]["blocked"]) == sorted([quiet, plain])
     assert body["counts"]["workorder_blocked_fyi"] == 2
     # Hermes's own workorder field passes through untouched (Part 3).
     (rec,) = [i for i in body["items"] if i["kind"] == "rec"]
-    assert rec["workorder"] == {"id": ruled, "state": "blocked"}
+    assert rec["workorder"] == {"id": plain, "state": "blocked"}
+
+
+@pytest.mark.parametrize(
+    "line, acts",
+    [
+        ("Decide which copy to keep", True),
+        ("This needs your decision", True),
+        ("Approve the rewrite", True),
+        ("Awaiting approval", True),
+        ("Choose one of the three options", True),
+        ("Please confirm the takedown", True),
+        ("Needs confirmation", True),
+        ("Authorise the scope", True),
+        ("An authorization is missing", True),
+        ("Needs a sign-off", True),
+        ("Needs sign off", True),
+        ("No permission to read the folder", True),
+        ("The credentials expired", True),
+        ("Grant the sample scope", True),
+        ("The page list was not in the tree", False),
+        ("Undecided", False),
+        ("", False),
+    ],
+)
+def test_the_operator_action_word_list(line, acts):
+    assert bool(wr.OPERATOR_ACTION.search(line)) is acts
 
 
 def test_the_list_says_whether_edit_orders_are_on(listing):

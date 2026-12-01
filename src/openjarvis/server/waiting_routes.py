@@ -835,8 +835,18 @@ def review_row(r: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# v1.34.1 (hq 0034 D3): what makes a Hermes-started blocked report the
+# operator's to act on. Hermes's own word list (its `approvals_index`
+# OPERATOR_ACTION), so a rec item and a work-order row read alike.
+OPERATOR_ACTION = re.compile(
+    r"\b(decide|decision|approv\w*|choose|confirm\w*|authori[sz]\w*|sign[- ]off"
+    r"|permission|credential\w*|grant\w*)\b",
+    re.I,
+)
+
+
 def _workorder_items(
-    data: Path, now: datetime, hermes_lanes: dict[str, str] | None = None
+    data: Path, now: datetime
 ) -> tuple[list[dict[str, Any]], int, int, datetime | None, dict[str, list]]:
     """Rows for blocked, rejected and failed orders (``act``), the count of
     done ones (``fyi``: counted, not listed) and of dismissed ones (in no lane,
@@ -845,10 +855,11 @@ def _workorder_items(
 
     v1.34 (hq 0034): an edit order's unmerged commit is a ``review`` row; a
     merged one is listed in Filed (``merged``). A blocked report of an order
-    Hermes started is ``fyi`` (``blocked``, listed in Filed) unless Hermes's
-    own item for that order says ``act`` or, with no such item, the report
-    names something for the operator to do. ``hermes_lanes`` is that item's
-    lane by order id."""
+    Hermes started (``issuedBy: "hermes"``) is ``fyi`` (``blocked``, listed
+    in Filed) unless its ``needsHuman`` names an operator action
+    (``OPERATOR_ACTION``), then ``act``. A finding order has no item in
+    Hermes's index, so this row is the only place its state shows. An
+    operator-issued report keeps its lane."""
     reports, newest = read_reports(data, now)
     items, filed, dismissed = [], 0, 0
     extra: dict[str, list] = {"merged": [], "blocked": []}
@@ -873,9 +884,7 @@ def _workorder_items(
             continue
         lane = WORKORDER_LANES.get(r["status"], "act")
         if r["status"] == "blocked" and r.get("issuedBy") == "hermes":
-            lane = (hermes_lanes or {}).get(r["id"]) or (
-                "act" if r["needsHuman"] else "fyi"
-            )
+            lane = "act" if OPERATOR_ACTION.search(r["needsHuman"] or "") else "fyi"
             if lane != "act":
                 extra["blocked"].append(
                     {
@@ -1246,14 +1255,6 @@ async def build_waiting(now: datetime | None = None) -> dict[str, Any]:
         }
     theme = theme_recs(await _recs())
     filed: dict[str, list] = {"theme": theme}
-    # v1.34 (hq 0034 D3): the lane Hermes gave the item an order belongs to.
-    order_lanes = {
-        str(i["workorder"]["id"]): str(i.get("lane"))
-        for i in (hermes or {}).get("items") or []
-        if isinstance(i, dict)
-        and isinstance(i.get("workorder"), dict)
-        and i["workorder"].get("id")
-    }
     # v1.34 (hq 0034 D1): the classes the standing block turned on.
     try:
         filed["autoflip"] = await autoflip_rows(now)
@@ -1295,9 +1296,7 @@ async def build_waiting(now: datetime | None = None) -> dict[str, Any]:
         except OSError as exc:
             sources["studio"] = {"generated_at": None, "error": type(exc).__name__}
         try:
-            rows, done, dismissed, newest, extra = _workorder_items(
-                data, now, order_lanes
-            )
+            rows, done, dismissed, newest, extra = _workorder_items(data, now)
             counts["review"] = sum(1 for r in rows if r["kind"] == "review")
             counts["workorder"] = len(rows) - counts["review"]
             counts["workorder_done"] = done

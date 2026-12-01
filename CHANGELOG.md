@@ -999,8 +999,12 @@ Foundry mirror v0.3). Four pieces, each inert until its other side ships:
   Build it are behind `[dispatch] edit_scope`, which ships **off**.
 - **Work-order state on rows.** An item Hermes has started an order for reads
   "investigating", then "plan ready" with a link to the report. A blocked
-  order that Hermes started is listed under Filed, not For you, unless it names
-  something for the operator to do.
+  order that Hermes started is listed under Filed, not For you, unless its
+  "needs you" line names an operator action (decide, approve, choose, confirm,
+  authorize, sign-off, permission, credentials, grant: Hermes's own word list).
+- **The Daily Brief lists classes that turned auto-apply on or off**, as plain
+  lines under the brief (`auto_fix_notes`): no Revert, and not in the "fixes
+  applied overnight" count.
 - **The standing G1 approval.** A post that will publish under the operator's
   standing approval says "Publishes HH:MM under your standing approval" with
   the time left, above the card. Approve and Reject work as before.

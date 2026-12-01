@@ -1,7 +1,7 @@
 import { Pause, Play, RefreshCw, Newspaper } from 'lucide-react';
 import { PageFrame } from '../components/shared/PageFrame';
 import { useDailyBriefAudio } from '../lib/DailyBriefAudioContext';
-import { AutoFixes } from '../components/Commerce/fixes/AutoFixes';
+import { AutoFixNotes, AutoFixes } from '../components/Commerce/fixes/AutoFixes';
 
 function formatDate(iso: string): string {
   return new Date(iso).toLocaleString('en-US', {
@@ -99,6 +99,9 @@ export function BriefingPage() {
             </div>
             <div className="mt-3">
               <AutoFixes fixes={digest.auto_fixes} />
+            </div>
+            <div className="mt-2">
+              <AutoFixNotes notes={digest.auto_fix_notes} />
             </div>
           </>
         )}

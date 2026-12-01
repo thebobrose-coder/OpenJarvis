@@ -1,4 +1,4 @@
-import type { AutoFix } from './fixes-api';
+import type { AutoFix, AutoFixNote } from './fixes-api';
 import type { ModelInfo, SavingsData, ServerInfo } from '../types';
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from './supabase';
 import { serializeToolCallArguments } from './tool-call';
@@ -613,6 +613,9 @@ export interface Digest {
   /** General digest only (contract v1.4): catalog fixes auto-applied since
    * the previous 06:00 digest. */
   auto_fixes?: AutoFix[];
+  /** General digest only (contract v1.34.1): classes that turned auto-apply
+   * on or off. Plain lines, never counted with `auto_fixes`. */
+  auto_fix_notes?: AutoFixNote[];
   /** Hermes-backed digests (general, culture) only: the document's age, and
    * whether it is the last good copy served while the bridge is down. */
   age_seconds?: number;

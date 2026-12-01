@@ -4,6 +4,7 @@ import { Actions, WaitingListView, type RowActions } from './WaitingListView';
 import { BUILD_CONFIRM, MERGE_CONFIRM, ReportView } from './ReportsDrawer';
 import { G1View } from './G1Drawer';
 import { StandingRule, flippedByStanding } from '../Commerce/fixes/FixesTab';
+import { AutoFixNotes } from '../Commerce/fixes/AutoFixes';
 import { standingLine, type G1Item } from '../../lib/g1-api';
 import { standingOn, standingRequest, type AutofixPolicy, type ClassStats } from '../../lib/fixes-api';
 import {
@@ -316,6 +317,29 @@ describe('the standing G1 line (mirror v0.3, hq 0034 D4)', () => {
     expect(view({ ...g1, standing: null })).not.toContain('data-g1-standing');
     expect(view(g1)).not.toContain('data-g1-standing');
     expect(view({ ...g1, gate: 'G2', decidable: false, standing })).not.toContain('data-g1-standing');
+  });
+});
+
+describe('the digest auto-apply lines (v1.34.1)', () => {
+  it('are plain lines with no Revert', () => {
+    const html = renderToStaticMarkup(
+      <AutoFixNotes
+        notes={[
+          { kind: 'on', line: 'Auto-apply on: Store A 4 (code, 6 verified)', at: '2026-01-02T05:00:00Z' },
+          { kind: 'off', line: 'Auto-apply off: Store A 5 (failed verify)', at: '2026-01-02T05:01:00Z' },
+        ]}
+      />,
+    );
+    expect(html.match(/data-auto-fix-note=/g)).toHaveLength(2);
+    expect(html).toContain('Auto-apply on: Store A 4 (code, 6 verified)');
+    expect(html).toContain('data-auto-fix-note="off"');
+    expect(html).not.toContain('Revert');
+    expect(html).not.toContain('<button');
+  });
+
+  it('render nothing without notes', () => {
+    expect(renderToStaticMarkup(<AutoFixNotes notes={[]} />)).toBe('');
+    expect(renderToStaticMarkup(<AutoFixNotes notes={undefined} />)).toBe('');
   });
 });
 

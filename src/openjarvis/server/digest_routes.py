@@ -260,6 +260,9 @@ def _shape(category: str, payload: dict, audio_path: Path | None, stale: bool) -
         "sources_used": data.get("sources_used") or [],
         # v1.4: catalog fixes auto-applied since the previous 06:00 digest.
         "auto_fixes": (data.get("auto_fixes") or []) if category == "general" else [],
+        # v1.34.1 (hq 0034 D1): one plain line per class that turned
+        # auto-apply on or off. Never a patch: no Revert, not in the count.
+        "auto_fix_notes": _auto_fix_notes(data) if category == "general" else [],
         "generated_at": data.get("generated_local") or payload["generated_at"],
         "model_used": data.get("model_used", ""),
         "voice_used": _voice_used(payload, audio_path) or load_config().digest.voice_id,
@@ -271,6 +274,21 @@ def _shape(category: str, payload: dict, audio_path: Path | None, stale: bool) -
         "stale": stale,
         "age_seconds": max(0, int(age)),
     }
+
+
+def _auto_fix_notes(data: dict) -> list[dict]:
+    """Hermes's ``auto_fix_notes`` rows that carry a line: ``{kind, line,
+    fix_class, at}`` as sent, ``kind`` "on" or "off". Anything else is
+    dropped; a digest from before v1.34.1 has none."""
+    notes = data.get("auto_fix_notes")
+    return [
+        n
+        for n in (notes if isinstance(notes, list) else [])
+        if isinstance(n, dict)
+        and n.get("kind") in ("on", "off")
+        and isinstance(n.get("line"), str)
+        and n["line"].strip()
+    ]
 
 
 def _voice_used(payload: dict, audio_path: Path | None) -> str | None:
