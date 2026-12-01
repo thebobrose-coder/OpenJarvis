@@ -582,7 +582,12 @@ def test_turn_off_with_no_file_creates_none(policy):
     with patcher:
         resp = client.post("/api/commerce/fixes/policy", json={**_CLASS, "tier": 0})
     assert resp.status_code == 200
-    assert resp.json() == {"exists": False, "updated_at": None, "classes": []}
+    assert resp.json() == {
+        "exists": False,
+        "updated_at": None,
+        "classes": [],
+        "standing": None,
+    }
     assert not policy.exists() and seen == []
 
 
@@ -608,7 +613,12 @@ def test_get_policy_reads_the_file(policy):
     )
     with patcher:
         body = client.get("/api/commerce/fixes/policy").json()
-    assert body == {"exists": True, "updated_at": "2026-10-03T00:00:00Z", "classes": []}
+    assert body == {
+        "exists": True,
+        "updated_at": "2026-10-03T00:00:00Z",
+        "classes": [],
+        "standing": None,
+    }
 
 
 @pytest.mark.parametrize("method", ["get", "post"])

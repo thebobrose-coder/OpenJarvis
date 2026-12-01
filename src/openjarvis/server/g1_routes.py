@@ -79,6 +79,9 @@ _ITEM_KEYS = (
     # (None) on an unflagged item and on rows written before Foundry's deploy.
     "severity",
     "escalationReasons",
+    # v0.3 (hq 0034 D4): {publishAt, lane, streak} when the item publishes
+    # under the operator's standing approval; None otherwise.
+    "standing",
     "targets",
     "motion",
     "decidable",

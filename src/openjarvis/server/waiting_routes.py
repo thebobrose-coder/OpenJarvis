@@ -96,7 +96,7 @@ NOTICE_TITLES = {
     "Company privacy page changed": "privacy_changed",
     "Company site page updated": "last_modified_changed",
 }
-LOCAL_KINDS = ("g0", "decision", "x402", "workorder", "g1", "outreach")
+LOCAL_KINDS = ("g0", "decision", "x402", "workorder", "review", "g1", "outreach")
 LANES = ("act", "delegate", "fyi")
 LOCAL_SOURCES = (
     "trading_status",
@@ -537,14 +537,73 @@ def _g0_items(data: Path) -> tuple[list[dict[str, Any]], datetime | None]:
     return items, newest
 
 
+STAT_MAX = 4000
+PATCH_MAX = 21000  # the dispatcher cuts the patch at 20,000 plus a closing note
+MERGE_ACTIONS = ("merge", "discard")
+
+
+def review_state(doc: dict[str, Any]) -> str | None:
+    """Where a finished edit order stands (hq 0034 D2): ``review`` while its
+    commit waits on the operator's Merge or Discard, then ``merged`` or
+    ``discarded``. ``None`` for every other report."""
+    if doc.get("status") != "done" or doc.get("scope") != "edit":
+        return None
+    if not doc.get("commit"):
+        return None
+    merge = doc.get("merge") if isinstance(doc.get("merge"), dict) else {}
+    result = merge.get("result")
+    return result if result in ("merged", "discarded") else "review"
+
+
+def _order_beside(path: Path, rid: str) -> dict[str, Any]:
+    """The order file the dispatcher keeps next to its report."""
+    try:
+        doc = json.loads(path.with_name(f"{rid}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def merge_requested(root: Path, rid: str, merge: dict[str, Any]) -> str | None:
+    """The operator's click the dispatcher has not acted on yet: ``merge`` or
+    ``discard``, the newer file when both are there. A click already answered
+    with ``refused`` (the report holds that file's time) no longer waits."""
+    newest: tuple[float, str] | None = None
+    for action in MERGE_ACTIONS:
+        try:
+            ms = (root / "approvals" / f"{action}-{rid}.ok").stat().st_mtime * 1000
+        except OSError:
+            continue
+        answered = merge.get("approval")
+        if (
+            action == "merge"
+            and merge.get("result") == "refused"
+            and isinstance(answered, (int, float))
+            and abs(ms - answered) < 2
+        ):
+            continue
+        if newest is None or ms > newest[0]:
+            newest = (ms, action)
+    return newest[1] if newest else None
+
+
 def _report_entry(
-    doc: dict[str, Any], path: Path, at: datetime, dismissed: dict[str, dict]
+    doc: dict[str, Any],
+    path: Path,
+    at: datetime,
+    dismissed: dict[str, dict],
+    *,
+    full: bool = False,
 ) -> dict[str, Any]:
-    """One report as the drawer shows it."""
+    """One report as the drawer shows it. ``full`` (one report by id) adds the
+    commit's patch and whether Build it applies."""
     claude = doc.get("claude") if isinstance(doc.get("claude"), dict) else {}
     rid = str(doc.get("id") or path.name.split(".")[0])
     gone = dismissed.get(rid) or {}
-    return {
+    state = review_state(doc)
+    merge = doc.get("merge") if isinstance(doc.get("merge"), dict) else {}
+    diff = doc.get("diff") if isinstance(doc.get("diff"), dict) else {}
+    entry = {
         "id": rid,
         "status": doc.get("status"),
         "repo": doc.get("repo") or None,
@@ -557,7 +616,49 @@ def _report_entry(
         "summary": _clip(claude.get("summary"), 2000) or None,
         "dismissedAt": gone.get("dismissedAt") or None,
         "dismissNote": gone.get("note") or None,
+        # v1.34 (hq 0034): who issued it, and the edit order's review state.
+        "issuedBy": doc.get("issuedBy") or None,
+        "commit": doc.get("commit") or None,
+        "review": state,
+        "merge": None,
+        "mergeRequested": None,
+        "goal": None,
+        "diff": None,
     }
+    if state:
+        order = _order_beside(path, rid)
+        goal = str(order.get("goal") or "").strip().split("\n", 1)[0]
+        entry["goal"] = _clip(goal, 200) or None
+        entry["diff"] = {"stat": str(diff.get("stat") or "")[:STAT_MAX]}
+        if full:
+            entry["diff"]["patch"] = str(diff.get("patch") or "")[:PATCH_MAX]
+        if merge.get("result"):
+            entry["merge"] = {
+                "result": merge.get("result"),
+                "at": merge.get("at"),
+                "reason": _clip(merge.get("reason"), 500) or None,
+                "commit": merge.get("commit") or None,
+            }
+        if state == "review":
+            entry["mergeRequested"] = merge_requested(path.parent.parent, rid, merge)
+    if full:
+        entry["buildable"] = _buildable(path.parent.parent, rid)
+    return entry
+
+
+def _buildable(root: Path, rid: str) -> bool:
+    """Whether Build it applies to this report now (hq 0034 D2): the switch
+    is on, it is a rec's finished read-only Foundry investigation, and no edit
+    order for the same row is waiting or done."""
+    from openjarvis.server import dispatch_routes as dr
+
+    if not dr.edit_scope_allowed():
+        return False
+    try:
+        order, _report = dr.buildable(root, rid)
+    except HTTPException:
+        return False
+    return dr.find_duplicate(root, order["planRef"], "edit") is None
 
 
 REPORT_FOLDERS = (
@@ -587,11 +688,10 @@ def read_reports(
             at = parse_time(doc.get("finishedAt")) if isinstance(doc, dict) else None
             at = at or _mtime(report)
             newest = max(newest, at) if newest else at
-            if (
-                not isinstance(doc, dict)
-                or doc.get("status") not in wanted
-                or at < cutoff
-            ):
+            if not isinstance(doc, dict) or doc.get("status") not in wanted:
+                continue
+            # A branch waiting on Merge or Discard never ages out of the list.
+            if at < cutoff and review_state(doc) != "review":
                 continue
             reports.append(_report_entry(doc, report, at, dismissed))
     reports.sort(key=lambda r: r["finishedAt"], reverse=True)
@@ -614,8 +714,45 @@ def read_report(data: Path, order_id: str) -> dict[str, Any] | None:
         if not isinstance(doc, dict) or doc.get("status") not in wanted:
             continue
         at = parse_time(doc.get("finishedAt")) or _mtime(path)
-        return _report_entry(doc, path, at, read_dismissed(data))
+        return _report_entry(doc, path, at, read_dismissed(data), full=True)
     return None
+
+
+def request_merge(data: Path, order_id: str, action: str) -> dict[str, Any]:
+    """The operator's Merge or Discard (hq 0034 D2): an empty
+    ``workorders/approvals/<action>-<id>.ok``, written atomically. A repeat
+    click replaces the file, so its time changes and the dispatcher tries
+    again. Only for an edit order whose commit still waits; nothing else
+    under ``approvals/`` is ever written here."""
+    if action not in MERGE_ACTIONS:
+        raise HTTPException(status_code=400, detail="Invalid action")
+    if not ORDER_ID.fullmatch(order_id):
+        raise HTTPException(status_code=400, detail="Invalid work-order id")
+    root = data / "workorders"
+    try:
+        doc = json.loads(
+            (root / "done" / f"{order_id}.report.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        raise HTTPException(status_code=404, detail="No report for that work order")
+    state = review_state(doc) if isinstance(doc, dict) else None
+    if state is None:
+        raise HTTPException(
+            status_code=400, detail="Only a finished edit order with a commit"
+        )
+    if state != "review":
+        raise HTTPException(status_code=409, detail=f"Already {state}")
+    folder = root / "approvals"
+    folder.mkdir(exist_ok=True)
+    target = folder / f"{action}-{order_id}.ok"
+    tmp = folder / f".{action}-{order_id}.tmp"
+    tmp.write_bytes(b"")
+    try:
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+    return {"id": order_id, "action": action, "requested": True}
 
 
 def read_dismissed(data: Path) -> dict[str, dict[str, Any]]:
@@ -668,20 +805,88 @@ def dismiss_order(data: Path, order_id: str, note: str, now: datetime) -> dict:
     return doc
 
 
+def review_row(r: dict[str, Any]) -> dict[str, Any]:
+    """An edit order's commit waiting on the operator (hq 0034 D2): one
+    ``act`` row that opens the report, where Merge and Discard are."""
+    merge = r.get("merge") or {}
+    stat = [s for s in str((r.get("diff") or {}).get("stat") or "").split("\n") if s]
+    return {
+        "kind": "review",
+        "id": r["id"],
+        "source_feed": "workorders",
+        "scope": r["repo"],
+        "title": _clip(f"Review: {r.get('goal') or r['id']}", 140),
+        "detail": _clip(r["summary"], 280) or None,
+        "created_at": r["finishedAt"],
+        "due": None,
+        "priority": None,
+        "link": None,
+        "opens": "workorder",
+        "lane": "act",
+        "delegate": None,
+        "review": {
+            # git's closing line: "3 files changed, 10 insertions(+), ..."
+            "stat": _clip(stat[-1], 200) if stat else None,
+            "refused": merge.get("reason")
+            if merge.get("result") == "refused"
+            else None,
+            "requested": r.get("mergeRequested"),
+        },
+    }
+
+
 def _workorder_items(
-    data: Path, now: datetime
-) -> tuple[list[dict[str, Any]], int, int, datetime | None]:
+    data: Path, now: datetime, hermes_lanes: dict[str, str] | None = None
+) -> tuple[list[dict[str, Any]], int, int, datetime | None, dict[str, list]]:
     """Rows for blocked, rejected and failed orders (``act``), the count of
     done ones (``fyi``: counted, not listed) and of dismissed ones (in no lane,
     counted apart so Filed can still open the report). Every row opens the
-    report."""
+    report.
+
+    v1.34 (hq 0034): an edit order's unmerged commit is a ``review`` row; a
+    merged one is listed in Filed (``merged``). A blocked report of an order
+    Hermes started is ``fyi`` (``blocked``, listed in Filed) unless Hermes's
+    own item for that order says ``act`` or, with no such item, the report
+    names something for the operator to do. ``hermes_lanes`` is that item's
+    lane by order id."""
     reports, newest = read_reports(data, now)
     items, filed, dismissed = [], 0, 0
+    extra: dict[str, list] = {"merged": [], "blocked": []}
     for r in reports:
+        # A branch waiting on the operator is never hidden by a dismissal.
+        if r.get("review") == "review":
+            items.append(review_row(r))
+            continue
         if r.get("dismissedAt"):
             dismissed += 1
             continue
+        if r.get("review") == "merged":
+            commit = str((r.get("merge") or {}).get("commit") or r.get("commit") or "")
+            extra["merged"].append(
+                {
+                    "id": r["id"],
+                    "store": r["repo"],
+                    "title": f"Merged {commit[:7]}".strip(),
+                    "note": r.get("goal") or r["id"],
+                }
+            )
+            continue
         lane = WORKORDER_LANES.get(r["status"], "act")
+        if r["status"] == "blocked" and r.get("issuedBy") == "hermes":
+            lane = (hermes_lanes or {}).get(r["id"]) or (
+                "act" if r["needsHuman"] else "fyi"
+            )
+            if lane != "act":
+                extra["blocked"].append(
+                    {
+                        "id": r["id"],
+                        "store": r["repo"],
+                        "title": f"Work order {r['id']}: blocked",
+                        "note": _clip(r["reason"] or r["summary"], 200)
+                        or "No reason in the report.",
+                    }
+                )
+                continue
         if lane == "fyi":
             filed += 1
             continue
@@ -703,7 +908,49 @@ def _workorder_items(
                 "delegate": None,
             }
         )
-    return items, filed, dismissed, newest
+    return items, filed, dismissed, newest, extra
+
+
+async def autoflip_rows(now: datetime) -> list[dict[str, Any]]:
+    """One Filed row per class the standing block turned on in the last 7
+    days (hq 0034 D1): "Auto-apply on: <store> <rule> (<family>, <n>
+    verified)". The policy file says which; the family and the verified count
+    are the fixes feed's, left out when the feed can't say."""
+    from openjarvis.server import fixes_routes
+
+    flips = fixes_routes.standing_flips(
+        fixes_routes.read_policy_quiet(), now - timedelta(days=WORKORDER_DAYS)
+    )
+    if not flips:
+        return []
+    from openjarvis.server.commerce_routes import get_feed
+
+    try:
+        feed = await get_feed("catalog_fixes")
+    except HTTPException:
+        feed = {}
+    by_key = {
+        (c.get("store"), c.get("rule"), c.get("field")): c
+        for c in feed.get("classes") or []
+        if isinstance(c, dict)
+    }
+    rows = []
+    for f in flips:
+        key = (f.get("store"), f.get("rule"), f.get("field"))
+        c = by_key.get(key) or {}
+        words = [str(c["family"])] if c.get("family") else []
+        if isinstance(c.get("verified"), int):
+            words.append(f"{c['verified']} verified")
+        tail = f" ({', '.join(words)})" if words else ""
+        rows.append(
+            {
+                "id": "|".join(str(k) for k in key),
+                "store": f.get("store"),
+                "title": _clip(f"Auto-apply on: {key[0]} {key[1]}{tail}", 140),
+                "note": f"turned on {f.get('since')} by your standing rule",
+            }
+        )
+    return rows
 
 
 def x402_items(status: dict[str, Any] | None, now: datetime) -> list[dict[str, Any]]:
@@ -998,6 +1245,22 @@ async def build_waiting(now: datetime | None = None) -> dict[str, Any]:
             "error": error,
         }
     theme = theme_recs(await _recs())
+    filed: dict[str, list] = {"theme": theme}
+    # v1.34 (hq 0034 D3): the lane Hermes gave the item an order belongs to.
+    order_lanes = {
+        str(i["workorder"]["id"]): str(i.get("lane"))
+        for i in (hermes or {}).get("items") or []
+        if isinstance(i, dict)
+        and isinstance(i.get("workorder"), dict)
+        and i["workorder"].get("id")
+    }
+    # v1.34 (hq 0034 D1): the classes the standing block turned on.
+    try:
+        filed["autoflip"] = await autoflip_rows(now)
+    except OSError:
+        filed["autoflip"] = []
+    counts["autoflip"] = len(filed["autoflip"])
+    lanes["fyi"] += counts["autoflip"]
 
     trading, error = await _trading()
     x402 = _local_lane(x402_items(trading, now))
@@ -1032,11 +1295,17 @@ async def build_waiting(now: datetime | None = None) -> dict[str, Any]:
         except OSError as exc:
             sources["studio"] = {"generated_at": None, "error": type(exc).__name__}
         try:
-            rows, filed, dismissed, newest = _workorder_items(data, now)
-            counts["workorder"] = len(rows)
-            counts["workorder_done"] = filed
+            rows, done, dismissed, newest, extra = _workorder_items(
+                data, now, order_lanes
+            )
+            counts["review"] = sum(1 for r in rows if r["kind"] == "review")
+            counts["workorder"] = len(rows) - counts["review"]
+            counts["workorder_done"] = done
             counts["workorder_dismissed"] = dismissed
-            lanes["fyi"] += filed
+            filed.update(extra)
+            counts["workorder_merged"] = len(extra["merged"])
+            counts["workorder_blocked_fyi"] = len(extra["blocked"])
+            lanes["fyi"] += done + len(extra["merged"]) + len(extra["blocked"])
             items += rows
             sources["workorders"] = _source(newest, now)
         except OSError as exc:
@@ -1074,16 +1343,26 @@ async def build_waiting(now: datetime | None = None) -> dict[str, Any]:
     # Hermes's total is every item its index knows (fyi included, v1.22).
     hermes_sum = sum(counts[k] for k in HERMES_KINDS)
     counts["total"] = (hermes_total if hermes_total is not None else hermes_sum) + (
-        local + counts.get("workorder_done", 0)
+        local
+        + counts.get("workorder_done", 0)
+        + counts.get("workorder_merged", 0)
+        + counts.get("workorder_blocked_fyi", 0)
+        + counts["autoflip"]
     )
+    from openjarvis.server.dispatch_routes import edit_scope_allowed
+
     return {
         "generated_at": _iso(now),
         "counts": counts,
         "items": items,
         "sources": sources,
         "local": data is not None,
-        # Filed rows with a note and no action (0024 J1); in Hermes's fyi count.
-        "filed": {"theme": theme},
+        # Filed rows with a note and no action: theme recs (0024 J1, in
+        # Hermes's fyi count) and, v1.34, self-flips, merged branches and
+        # Hermes-started orders that came back blocked (local).
+        "filed": filed,
+        # v1.34: whether "Fix on a branch" and "Build it" are offered.
+        "edit_scope": edit_scope_allowed(),
     }
 
 
@@ -1141,6 +1420,19 @@ def post_dismiss(order_id: str, request: Request, body: DismissBody | None = Non
             status_code=404, detail="Workspace data folder not configured"
         )
     return dismiss_order(data, order_id, note, datetime.now(timezone.utc))
+
+
+@waiting_router.post("/workorders/{order_id}/{action}")
+def post_merge(order_id: str, action: str, request: Request):
+    """Merge or Discard an edit order's branch (hq 0034 D2): the operator's
+    click, written as a file the dispatcher acts on within a minute."""
+    _local_only(request)
+    data = _data_dir()
+    if data is None:
+        raise HTTPException(
+            status_code=404, detail="Workspace data folder not configured"
+        )
+    return request_merge(data, order_id, action)
 
 
 @waiting_router.get("/decisions")
@@ -1226,6 +1518,7 @@ KIND_WORDS = {
     "decision": "decision box",
     "x402": "trading alert",
     "workorder": "work order",
+    "review": "branch to review",
     "notice": "company site notices",
     "outreach": "outreach round",
 }

@@ -23,11 +23,19 @@ Hermes: `/policy` writes the operator-only auto-fix policy file itself (its
 path is `HERMES_AUTOFIX_POLICY_FILE` in credentials.toml), atomically, and
 only for a request from this machine. Raising a class checks it against the
 latest `catalog_fixes` document; lowering is always allowed.
+
+v1.34 (hq 0034 D1): the policy file carries the operator's `standing` block,
+the families whose classes may turn auto-apply on without a click. The
+self-flip job at the end of this file is the same Raise, run by this server
+with no model, for each eligible class of a listed family. It never lowers a
+class, never touches the block and never creates the file.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import os
 import re
 import tempfile
@@ -45,6 +53,7 @@ from openjarvis.server import commerce_routes
 from openjarvis.server.commerce_routes import _post
 
 fixes_router = APIRouter(prefix="/api/commerce/fixes", tags=["commerce"])
+logger = logging.getLogger(__name__)
 
 # 0011 §5 allowlist; the bridge also checks a field is one of the patch's own.
 FIELDS = frozenset(
@@ -363,11 +372,14 @@ async def _feed_class(key: tuple) -> dict:
 
 def _policy_view(doc: Optional[dict]) -> dict:
     if doc is None:
-        return {"exists": False, "updated_at": None, "classes": []}
+        return {"exists": False, "updated_at": None, "classes": [], "standing": None}
+    standing = doc.get("standing")
     return {
         "exists": True,
         "updated_at": doc.get("updated_at"),
         "classes": [c for c in doc.get("classes", []) if isinstance(c, dict)],
+        # v1.34 (hq 0034 D1): the operator's standing block, as written.
+        "standing": standing if isinstance(standing, dict) else None,
     }
 
 
@@ -400,27 +412,251 @@ async def set_tier(request: Request, body: TierBody) -> dict:
         _write_policy(path, doc)
         return _policy_view(doc)
 
+    doc = await raise_class(path, key, body.rules_sha256, note=body.note)
+    return _policy_view(doc)
+
+
+async def raise_class(
+    path: Path,
+    key: tuple,
+    rules_sha256: Optional[str],
+    *,
+    note: Optional[str] = None,
+    flipped_by: Optional[str] = None,
+) -> dict:
+    """The Raise, for the operator's click and for the self-flip alike: the
+    class must be eligible in a freshly fetched `catalog_fixes` with the rules
+    hash the caller saw. The file is re-read after the fetch, and every key
+    this write does not change is kept (other classes, `standing`, anything a
+    hand edit added)."""
     feed_class = await _feed_class(key)
     if feed_class.get("eligible") is not True:
         raise HTTPException(status_code=409, detail={"reason": "not_eligible"})
     rules_sha = feed_class.get("rules_sha256")
     if not isinstance(rules_sha, str) or not _SHA.fullmatch(rules_sha):
         raise HTTPException(status_code=409, detail={"reason": "no_rules_hash"})
-    if body.rules_sha256 != rules_sha:
+    if rules_sha256 != rules_sha:
         raise HTTPException(status_code=409, detail={"reason": "changed"})
 
+    doc = _read_policy(path)
+    listed = [c for c in (doc or {}).get("classes", []) if isinstance(c, dict)]
+    others = [c for c in listed if _class_of(c) != key]
     now = _now()
     entry: dict = {
-        "store": body.store,
-        "rule": body.rule,
-        "field": body.field,
+        "store": key[0],
+        "rule": key[1],
+        "field": key[2],
         "tier": 1,
         "since": now,
         "rules_sha256": rules_sha,
     }
-    note = (body.note or "").strip()
+    if flipped_by:
+        entry["flipped_by"] = flipped_by
+    note = (note or "").strip()
     if note:
         entry["note"] = note
     doc = {**(doc or {}), "version": 1, "updated_at": now, "classes": [*others, entry]}
     _write_policy(path, doc)
+    return doc
+
+
+# -- the standing block and the self-flip (v1.34, hq 0034 D1) ----------------
+
+FAMILIES = ("code", "foundry-copy", "model-copy")
+STANDING_DECISION = "0034 D1"
+# The operator's ruling as recorded in 0034 D1, written once.
+STANDING_DEFAULT = {
+    "autoFlip": list(FAMILIES),
+    "set_by": "operator",
+    "set_at": "2026-11-30",
+    "decision": STANDING_DECISION,
+}
+# A class demoted this often in 30 days waits for the operator's click.
+DEMOTIONS_MAX = 2
+FLIP_CHECK_S = 15 * 60
+SEEDED_MARK = "autofix-standing-seeded"
+
+
+class StandingBody(BaseModel):
+    family: Literal["code", "foundry-copy", "model-copy"]
+    on: bool
+
+
+def auto_flip(doc: Optional[dict]) -> list[str]:
+    """The families the policy file lets flip themselves; none without the
+    block, so removing a family or deleting the block stops every self-flip."""
+    standing = (doc or {}).get("standing")
+    listed = standing.get("autoFlip") if isinstance(standing, dict) else None
+    return [f for f in listed if f in FAMILIES] if isinstance(listed, list) else []
+
+
+# One segment: a two-segment path would be taken by `/{fix_id}/{action}`.
+@fixes_router.post("/standing")
+async def set_standing(request: Request, body: StandingBody) -> dict:
+    """Turn one family's self-flip on or off: the operator's own toggle, from
+    this machine only. Keeps every other key of the file and of the block."""
+    _local_only(request)
+    path = _policy_path()
+    doc = _read_policy(path)
+    current = auto_flip(doc)
+    if body.on == (body.family in current):
+        return _policy_view(doc)
+    families = [f for f in FAMILIES if (f in current) != (f == body.family)]
+    standing = (doc or {}).get("standing")
+    block = {
+        **(standing if isinstance(standing, dict) else {"decision": STANDING_DECISION}),
+        "autoFlip": families,
+        "set_by": "operator",
+        "set_at": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+    }
+    doc = {
+        "classes": [],
+        **(doc or {}),
+        "version": 1,
+        "updated_at": _now(),
+        "standing": block,
+    }
+    _write_policy(path, doc)
     return _policy_view(doc)
+
+
+def ensure_standing(marker: Path) -> bool:
+    """Write the operator's 0034 D1 block once, on the first start after the
+    build, when the policy file has none. ``marker`` (a local file outside the
+    workspace) records that it was done, so a block the operator later deletes
+    by hand stays deleted. True when the block was written."""
+    if marker.exists():
+        return False
+    try:
+        path = _policy_path()
+        doc = _read_policy(path)
+    except HTTPException:
+        return False  # not configured or unreadable: try again next start
+    wrote = False
+    if not isinstance((doc or {}).get("standing"), dict):
+        doc = {
+            "classes": [],
+            **(doc or {}),
+            "version": 1,
+            "updated_at": _now(),
+            "standing": dict(STANDING_DEFAULT),
+        }
+        _write_policy(path, doc)
+        wrote = True
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(_now() + "\n", encoding="utf-8")
+    return wrote
+
+
+async def _fixes_feed() -> dict:
+    """The latest `catalog_fixes` envelope, fetched fresh (never the cache)."""
+    async with httpx.AsyncClient(timeout=commerce_routes._TIMEOUT_S) as client:
+        resp = await client.get(
+            f"{commerce_routes.HERMES_BRIDGE_URL}/panels/catalog_fixes"
+        )
+    if resp.status_code != 200:
+        raise ValueError(f"catalog_fixes answered {resp.status_code}")
+    doc = resp.json()
+    if not isinstance(doc, dict) or not isinstance(doc.get("data"), dict):
+        raise ValueError("catalog_fixes has no data")
+    return doc
+
+
+def flip_candidates(classes: list, doc: Optional[dict]) -> list[dict]:
+    """The feed classes the standing block may raise now: eligible, of a
+    listed family, demoted fewer than twice in 30 days, and not already in
+    force (listed in the file and not demoted since)."""
+    families = auto_flip(doc)
+    listed = {
+        _class_of(c) for c in (doc or {}).get("classes", []) if isinstance(c, dict)
+    }
+    out = []
+    for c in classes:
+        if not isinstance(c, dict) or c.get("eligible") is not True:
+            continue
+        if c.get("family") not in families:
+            continue
+        demotions = c.get("demotions_30d")
+        if (
+            not isinstance(demotions, int)
+            or isinstance(demotions, bool)
+            or demotions >= DEMOTIONS_MAX
+        ):
+            continue
+        if _class_of(c) in listed and not c.get("demoted"):
+            continue
+        out.append(c)
+    return out
+
+
+async def run_standing_flips() -> list[dict]:
+    """One pass of the self-flip: deterministic, no model. Each candidate goes
+    through ``raise_class`` (a fresh feed read and the same hash check as the
+    operator's click) and is written with ``flipped_by: "standing"``. A class
+    the Raise refuses is left for the operator. Returns the classes flipped."""
+    path = _policy_path()
+    doc = _read_policy(path)
+    if doc is None or not auto_flip(doc):
+        return []  # never creates the file; no block, no flips
+    feed = await _fixes_feed()
+    flipped = []
+    for c in flip_candidates(feed["data"].get("classes") or [], doc):
+        key = _class_of(c)
+        try:
+            await raise_class(path, key, c.get("rules_sha256"), flipped_by="standing")
+        except HTTPException as exc:
+            logger.info("standing flip skipped for %s: %s", key, exc.detail)
+            continue
+        flipped.append({"store": key[0], "rule": key[1], "field": key[2]})
+    return flipped
+
+
+async def standing_flip_loop(marker: Path) -> None:
+    """Started by `jarvis serve` only. Seeds the block once, then checks every
+    15 minutes and acts once per new `catalog_fixes` document: the feed's own
+    timestamp is the trigger, never the clock alone."""
+    try:
+        ensure_standing(marker)
+    except Exception:  # noqa: BLE001 - a start must never fail on this
+        logger.exception("standing block not written")
+    seen: Optional[str] = None
+    while True:
+        try:
+            stamp = (await _fixes_feed()).get("generated_at")
+            if stamp and stamp != seen:
+                flipped = await run_standing_flips()
+                seen = stamp
+                if flipped:
+                    logger.info("standing flips: %s", flipped)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - keep the loop alive
+            logger.info("standing flip check failed: %s", exc)
+        await asyncio.sleep(FLIP_CHECK_S)
+
+
+def standing_flips(doc: Optional[dict], since: datetime) -> list[dict]:
+    """The policy classes the standing block turned on at or after ``since``,
+    newest first: the Waiting list's `fyi` rows."""
+    out = []
+    for c in (doc or {}).get("classes", []):
+        if not isinstance(c, dict) or c.get("flipped_by") != "standing":
+            continue
+        try:
+            at = datetime.strptime(str(c.get("since")), "%Y-%m-%dT%H:%M:%SZ").replace(
+                tzinfo=timezone.utc
+            )
+        except ValueError:
+            continue
+        if at >= since:
+            out.append(c)
+    return sorted(out, key=lambda c: str(c.get("since")), reverse=True)
+
+
+def read_policy_quiet() -> Optional[dict]:
+    """The policy document for a reader that must not fail: None when it is
+    not configured, missing or unreadable."""
+    try:
+        return _read_policy(_policy_path())
+    except HTTPException:
+        return None

@@ -14,6 +14,14 @@ order's repo and scope come from the index's ``delegate``, never the request.
 Scope is clamped to ``read-only`` while ``[dispatch] edit_scope`` is not true
 in credentials.toml (0023 D3; the dispatcher's own ``scopes`` gate is the
 second guard). The route answers only requests from this machine.
+
+v1.34 (hq 0034 D2): a Foundry row offers two orders. ``mode: "investigate"``
+is the read-only order as before; ``mode: "edit"`` ("Fix on a branch") is an
+edit order, only for a repo in ``EDIT_REPOS`` and only with ``edit_scope`` on.
+``POST /api/dispatch/build`` ("Build it") writes an edit order from a rec's
+finished read-only report, whose summary travels in the order's ``context``.
+An edit order only ever lands on a review branch: the operator's Merge is a
+separate click (``waiting_routes``).
 """
 
 from __future__ import annotations
@@ -24,7 +32,7 @@ import re
 import secrets
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
@@ -44,6 +52,11 @@ CONTEXT_MAX = 8000
 DAILY_CAP = 5
 DISPATCH_CONFIG = Path("hq") / "dispatch" / "dispatch.config.json"
 QUEUE_STATES = ("pending", "running", "done")
+# hq 0034 D2: the dispatcher's ``editRepos``. An edit order for any other repo
+# is rejected there, so it is never written here.
+EDIT_REPOS = ("foundry",)
+FOUND_HEADING = "The investigation found (report {id}):"
+SUMMARY_MAX = 6000
 
 ACCEPTANCE = {
     ("rec", "read-only"): "Report names each affected page or template with a"
@@ -64,6 +77,12 @@ class DispatchBody(BaseModel):
     scope: Optional[str] = None
     delegate: Optional[dict[str, Any]] = None
     link: Optional[dict[str, Any]] = None
+    # v1.34: which order a Foundry row gets. Absent: the index's own scope.
+    mode: Optional[Literal["investigate", "edit"]] = None
+
+
+class BuildBody(BaseModel):
+    report_id: str
 
 
 def _data_dir() -> Path | None:
@@ -116,14 +135,20 @@ def _report_status(path: Path) -> str | None:
     return doc.get("status") if isinstance(doc, dict) else None
 
 
-def find_duplicate(root: Path, plan_ref: str) -> str | None:
+def find_duplicate(root: Path, plan_ref: str, scope: str = "read-only") -> str | None:
     """The id of an order that blocks a new dispatch of ``plan_ref``: one in
     ``pending/`` or ``running/``, or one in ``done/`` whose report is
-    ``done``. A failed, blocked or rejected order never blocks (0002)."""
+    ``done``. A failed, blocked or rejected order never blocks (0002). A
+    finished read-only order doesn't block an edit order: the investigation
+    is what the edit builds on (hq 0034 D2)."""
     for state, path, doc in _order_files(root):
         if doc.get("planRef") != plan_ref:
             continue
-        if state in ("pending", "running") or _report_status(path) == "done":
+        if state in ("pending", "running"):
+            return str(doc.get("id") or path.stem)
+        if _report_status(path) == "done" and not (
+            scope == "edit" and doc.get("scope") != "edit"
+        ):
             return str(doc.get("id") or path.stem)
     return None
 
@@ -262,6 +287,7 @@ def build_order(
     *,
     edit_allowed: bool,
     now: datetime,
+    mode: str | None = None,
 ) -> dict[str, Any]:
     """The order for one ``delegate`` row with a work-order target."""
     kind = row["kind"]
@@ -269,9 +295,7 @@ def build_order(
     repo = delegate.get("repo")
     if repo not in SCHEMA_REPOS:
         raise HTTPException(status_code=400, detail=f"Unknown repo {repo!r}")
-    scope = delegate.get("scope") if delegate.get("scope") == "edit" else "read-only"
-    if not edit_allowed:
-        scope = "read-only"
+    scope = order_scope(delegate, mode, edit_allowed)
     store = row.get("scope") or "the store"
     title = _clip(row.get("title"), 300)
 
@@ -341,6 +365,91 @@ def build_order(
         "goal": goal,
         "acceptance": [ACCEPTANCE[(kind, scope)]],
         "context": _clip(context, CONTEXT_MAX),
+    }
+
+
+def order_scope(delegate: dict[str, Any], mode: str | None, edit_allowed: bool) -> str:
+    """``edit`` only for a repo the dispatcher edits, with the switch on.
+    "Fix on a branch" asked for where it can't be given is refused, never
+    quietly written as a read-only order; without a mode the index's own
+    scope is clamped as before."""
+    editable = delegate.get("repo") in EDIT_REPOS
+    if mode == "edit":
+        if not editable:
+            raise HTTPException(
+                status_code=400, detail="Edit orders are for Foundry rows only"
+            )
+        if not edit_allowed:
+            raise HTTPException(status_code=403, detail="Edit orders are switched off")
+        return "edit"
+    if mode == "investigate":
+        return "read-only"
+    wants_edit = delegate.get("scope") == "edit"
+    return "edit" if wants_edit and editable and edit_allowed else "read-only"
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def buildable(root: Path, order_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The finished read-only order and its report that "Build it" builds on,
+    or the reason it can't: only a rec's investigation, done, in a repo the
+    dispatcher edits."""
+    order = _read_json(root / "done" / f"{order_id}.json")
+    report = _read_json(root / "done" / f"{order_id}.report.json")
+    if order is None or report is None:
+        raise HTTPException(status_code=404, detail="No finished order with that id")
+    if report.get("status") != "done" or order.get("scope") != "read-only":
+        raise HTTPException(
+            status_code=400, detail="Only a finished read-only investigation is built"
+        )
+    if order.get("repo") not in EDIT_REPOS:
+        raise HTTPException(
+            status_code=400, detail="Edit orders are for Foundry rows only"
+        )
+    if not str(order.get("planRef") or "").startswith("approvals:rec:"):
+        raise HTTPException(
+            status_code=400, detail="Only a recommendation's investigation is built"
+        )
+    return order, report
+
+
+def build_edit_order(
+    order: dict[str, Any], report: dict[str, Any], now: datetime
+) -> dict[str, Any]:
+    """The edit order for a rec whose investigation is done (hq 0034 D2): the
+    same row and repo, with the report's summary in ``context`` under the
+    contract's heading. The summary is kept first; the first order's context
+    takes what room is left."""
+    claude = report.get("claude") if isinstance(report.get("claude"), dict) else {}
+    summary = _clip(claude.get("summary"), SUMMARY_MAX)
+    if not summary:
+        raise HTTPException(status_code=400, detail="That report has no summary")
+    found = FOUND_HEADING.format(id=order["id"]) + "\n" + summary
+    room = CONTEXT_MAX - len(found) - 2
+    before = _clip(order.get("context"), room) if room > 20 else ""
+    goal = _clip(
+        "Build the change the investigation proposed, on the branch."
+        " The investigation's own order follows; its instruction to change"
+        " nothing no longer applies.\n" + str(order.get("goal") or ""),
+        GOAL_MAX,
+    )
+    return {
+        "id": new_id(goal, now),
+        "createdAt": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "issuedBy": "operator",
+        "planRef": order["planRef"],
+        "repo": order["repo"],
+        "scope": "edit",
+        "priority": "normal",
+        "goal": goal,
+        "acceptance": [ACCEPTANCE[("rec", "edit")]],
+        "context": f"{before}\n\n{found}" if before else found,
     }
 
 
@@ -422,13 +531,16 @@ async def post_dispatch(body: DispatchBody, request: Request):
         )
     root = data / "workorders"
     plan_ref = f"approvals:{row['kind']}:{row['id']}"
-    dup = find_duplicate(root, plan_ref)
+    scope = order_scope(delegate, body.mode, edit_scope_allowed())
+    dup = find_duplicate(root, plan_ref, scope)
     if dup:
         raise HTTPException(status_code=409, detail=f"Already dispatched as {dup}")
 
     now = datetime.now(timezone.utc)
     rec = await _rec_record(str(row["id"])) if row["kind"] == "rec" else None
-    order = build_order(row, rec, edit_allowed=edit_scope_allowed(), now=now)
+    order = build_order(
+        row, rec, edit_allowed=edit_scope_allowed(), now=now, mode=body.mode
+    )
     waits = cap_reached(root, now)
     path = write_order(root, order)
 
@@ -456,4 +568,41 @@ async def post_dispatch(body: DispatchBody, request: Request):
         "waits_for_tomorrow": waits,
         "decided": decided,
         "decide_error": decide_error,
+    }
+
+
+@dispatch_router.post("/dispatch/build")
+def post_build(body: BuildBody, request: Request):
+    """Build it (hq 0034 D2): an edit order from a rec's finished read-only
+    report. Behind ``[dispatch] edit_scope``; decides nothing (the rec was
+    accepted when its investigation was dispatched)."""
+    _local_only(request)
+    from openjarvis.server.waiting_routes import ORDER_ID
+
+    if not ORDER_ID.fullmatch(body.report_id):
+        raise HTTPException(status_code=400, detail="Invalid work-order id")
+    if not edit_scope_allowed():
+        raise HTTPException(status_code=403, detail="Edit orders are switched off")
+    data = _data_dir()
+    if data is None:
+        raise HTTPException(
+            status_code=404, detail="Workspace data folder not configured"
+        )
+    root = data / "workorders"
+    first, report = buildable(root, body.report_id)
+    dup = find_duplicate(root, first["planRef"], "edit")
+    if dup:
+        raise HTTPException(status_code=409, detail=f"Already dispatched as {dup}")
+    now = datetime.now(timezone.utc)
+    order = build_edit_order(first, report, now)
+    waits = cap_reached(root, now)
+    path = write_order(root, order)
+    return {
+        "order_id": order["id"],
+        "path": f"workorders/pending/{path.name}",
+        "scope": order["scope"],
+        "repo": order["repo"],
+        "waits_for_tomorrow": waits,
+        "decided": None,
+        "decide_error": None,
     }

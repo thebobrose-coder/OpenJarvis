@@ -201,6 +201,7 @@ def create_app(
     cors_origins: list[str] | None = None,
     digest_audio_warmup: bool = False,
     bd_send_poll: bool = False,
+    standing_flip: bool = False,
 ) -> FastAPI:
     """Create and configure the FastAPI application.
 
@@ -535,6 +536,24 @@ def create_app(
         @app.on_event("shutdown")
         async def _stop_bd_send_poll() -> None:
             task = getattr(app.state, "bd_send_poll", None)
+            if task is not None:
+                task.cancel()
+
+    if standing_flip:
+        # The fix classes' self-flip (hq 0034 D1): no model, the policy
+        # route's own Raise. Only `jarvis serve` turns it on.
+        from openjarvis.core.config import get_config_dir
+        from openjarvis.server.fixes_routes import SEEDED_MARK, standing_flip_loop
+
+        @app.on_event("startup")
+        async def _start_standing_flip() -> None:
+            app.state.standing_flip = asyncio.create_task(
+                standing_flip_loop(get_config_dir() / SEEDED_MARK)
+            )
+
+        @app.on_event("shutdown")
+        async def _stop_standing_flip() -> None:
+            task = getattr(app.state, "standing_flip", None)
             if task is not None:
                 task.cancel()
 

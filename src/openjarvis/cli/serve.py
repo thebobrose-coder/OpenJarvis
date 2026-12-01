@@ -802,6 +802,7 @@ def serve(
         cors_origins=cors_origins,
         digest_audio_warmup=True,
         bd_send_poll=True,
+        standing_flip=True,
     )
 
     console.print(
