@@ -143,7 +143,7 @@ fn boot_plan(cfg: &InferenceConfig, ram_gb: f64) -> BootPlan {
                     "--model".into(),
                     model,
                     "--agent".into(),
-                    "orchestrator".into(),
+                    "simple".into(),
                 ],
             }
         }
@@ -174,7 +174,7 @@ fn boot_plan(cfg: &InferenceConfig, ram_gb: f64) -> BootPlan {
                     "--model".into(),
                     model,
                     "--agent".into(),
-                    "orchestrator".into(),
+                    "simple".into(),
                 ],
             }
         }
@@ -4099,7 +4099,7 @@ mod tests {
         assert!(plan
             .serve_args
             .windows(2)
-            .any(|w| w == ["--agent", "orchestrator"]));
+            .any(|w| w == ["--agent", "simple"]));
     }
 
     #[test]
@@ -4140,7 +4140,7 @@ mod tests {
         assert!(plan
             .serve_args
             .windows(2)
-            .any(|w| w == ["--agent", "orchestrator"]));
+            .any(|w| w == ["--agent", "simple"]));
     }
 
     #[test]
