@@ -974,6 +974,25 @@ angle on the clipboard.
 
 ### Changed
 
+**Upstream sync, 2026-11-30** (hq 0013; upstream `ac4feda0`, 198 commits since
+the 2026-10-04 sync). Brings upstream's security fixes (filesystem allowlists in
+tools, URL origin and cookie nonce fixes, patched Python, Rust and desktop
+dependencies), Windows and UTF-8 fixes, authenticated digest audio playback, and
+stream fixes for OpenAI-compatible engines. The fork keeps its own choices where
+they differ:
+- **Desktop:** the background server still starts with the `simple` agent
+  (upstream moved to `orchestrator`); the boot-time `uv sync` keeps the `voice`
+  extra and now runs `--inexact`.
+- **Models:** `/v1/models` still lists Auto and Hermes first; upstream's ordering
+  (the configured model first) applies to the engine models after them.
+- **Digest:** `jarvis digest --fresh` still reads the Hermes digest.
+- **Frontend:** no PWA service worker; the bell still opens the Inbox.
+- **CI:** the Semgrep job still installs with pip. Upstream's new Docker
+  validation workflow is disabled on the fork.
+
+Upstream also adds a one-time analytics-sharing prompt at first launch;
+declining is fine.
+
 **Content: ranked Reels show their Instagram reading** (contract v1.31.3, hq
 0031 D6). A Reel in the winners panel's Top and Bottom lists is drawn with its
 reach, shares and the checkpoint day of the reading (a day-1 reading is
