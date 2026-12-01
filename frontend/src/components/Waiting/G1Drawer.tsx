@@ -3,7 +3,7 @@ import { Drawer } from '../shared/Drawer';
 import { Check, X } from 'lucide-react';
 import { Chip, Quiet, SmallButton } from '../shared/ui';
 import { useWaiting } from '../../lib/WaitingContext';
-import { G1_NOTE_MAX, decideG1, fetchG1, g1Media, type G1Item, type G1Outcome, type G1Severity } from '../../lib/g1-api';
+import { G1_NOTE_MAX, decideG1, fetchG1, g1Media, standingLine, type G1Item, type G1Outcome, type G1Severity } from '../../lib/g1-api';
 import { ago } from '../../lib/waiting-api';
 
 export const ALREADY = 'Already decided (Telegram or app)';
@@ -148,6 +148,8 @@ export function G1View({
   const episode = item.contentType === 'episode';
   const due = expiresLabel(item.expiresAt, now);
   const done = outcome?.kind === 'decided' || outcome?.kind === 'already';
+  // v0.3 (hq 0034 D4): a standing approval's publish time; G2 rows never carry one.
+  const standing = item.decidable ? standingLine(item.standing, now) : null;
 
   return (
     <div className="flex flex-col gap-4">
@@ -161,6 +163,12 @@ export function G1View({
           {due ? ` · ${due}` : ''}
         </span>
       </div>
+
+      {standing && !done && (
+        <p className="rounded-md p-2" data-g1-standing="" style={{ border: '1px solid var(--color-warning)', color: 'var(--color-text)' }}>
+          {standing}. Approve publishes it now; Reject stops it.
+        </p>
+      )}
 
       <G1Media item={item} load={load} />
 

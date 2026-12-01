@@ -136,7 +136,7 @@ describe('WaitingTabsView', () => {
 
   it('Dispatch lists delegate rows with their button by target', () => {
     const html = render('delegate');
-    expect(html).toContain('Dispatch to Claude Code (read-only)');
+    expect(html).toContain('>Investigate<');
     expect(html).toContain('Ask the Commerce desk');
     expect(html).toContain('data-dispatch="patch_class:store-a:seo:foundry"');
     expect(html).not.toContain('A sample proposal');

@@ -28,6 +28,7 @@ export type WaitingKind =
   | 'decision'
   | 'x402'
   | 'workorder'
+  | 'review'
   | 'g1'
   | 'notice'
   | 'spend_cap'
@@ -69,6 +70,37 @@ export interface WaitingItem {
   /** `g1` only (mirror v0.2.1): a flagged card's severity; null or absent
    *  when not flagged or before Foundry's deploy. */
   severity?: 'block' | 'unrated' | 'fix' | null;
+  /** v1.34 (hq 0034 D3): the work order behind a Hermes item, when one was
+   * started for it (by Hermes or by Dispatch). */
+  workorder?: WorkOrderRef | null;
+  /** v1.34 (hq 0034 D2), `review` only: an edit order's commit waiting on
+   * Merge or Discard. */
+  review?: ReviewState | null;
+}
+
+export interface WorkOrderRef {
+  id: string;
+  scope?: string | null;
+  issued_by?: string | null;
+  state: 'pending' | 'running' | 'done' | 'blocked' | (string & {});
+}
+
+export interface ReviewState {
+  /** git's closing stat line ("1 file changed, 2 insertions(+), …"). */
+  stat: string | null;
+  /** Why the dispatcher refused the last Merge; Merge is offered again. */
+  refused: string | null;
+  /** A click the dispatcher has not acted on yet. */
+  requested: 'merge' | 'discard' | null;
+}
+
+/** What a row says about its work order: "investigating" until the report
+ * is in, then "plan ready" (hq 0034 D3). Blocked has no chip: Hermes files
+ * that row itself. */
+export function workorderLabel(w: WorkOrderRef | null | undefined): 'investigating' | 'plan ready' | null {
+  if (!w) return null;
+  if (w.state === 'pending' || w.state === 'running') return 'investigating';
+  return w.state === 'done' ? 'plan ready' : null;
 }
 
 export interface PatchExample {
@@ -111,8 +143,13 @@ export interface Waiting {
   sources: Record<string, WaitingSource>;
   /** False when the workspace data folder isn't configured (no local kinds). */
   local: boolean;
-  /** v1.23: Filed rows listed with their note (Hermes counts them in fyi). */
-  filed?: { theme?: ThemeRec[] };
+  /** v1.23: Filed rows listed with their note (Hermes counts the theme recs
+   * in fyi). v1.34 (hq 0034), local: classes the standing rule turned on,
+   * merged branches, and Hermes-started orders that came back blocked. */
+  filed?: { theme?: ThemeRec[]; autoflip?: ThemeRec[]; merged?: ThemeRec[]; blocked?: ThemeRec[] };
+  /** v1.34: whether "Fix on a branch" and "Build it" are offered
+   * (`[dispatch] edit_scope`). Absent reads as off. */
+  edit_scope?: boolean;
 }
 
 export interface DecisionBox {
@@ -169,6 +206,7 @@ export const KIND_ORDER: WaitingKind[] = [
   'x402',
   'spend_cap',
   'g1',
+  'review',
   'decision',
   'g0',
   'proposal',
@@ -199,6 +237,7 @@ export const KIND_LABEL: Record<string, string> = {
   spend_cap: 'Spend caps',
   spark: 'Spark swap (Google Ads)',
   workorder: 'Work orders',
+  review: 'Branches to review',
 };
 
 export const SOURCE_LABEL: Record<string, string> = {
@@ -444,8 +483,15 @@ export function filedRows(w: Pick<Waiting, 'counts' | 'filed'> | null): FiledRow
   if (!w) return [];
   const done = w.counts.workorder_done ?? 0;
   const theme = w.filed?.theme ?? [];
-  const hermes = Math.max(0, (w.counts.fyi ?? 0) - done - theme.length);
+  // v1.34 (hq 0034): local Filed rows, each listed with its line.
+  const autoflip = w.filed?.autoflip ?? [];
+  const merged = w.filed?.merged ?? [];
+  const blocked = w.filed?.blocked ?? [];
+  const hermes = Math.max(0, (w.counts.fyi ?? 0) - done - theme.length - autoflip.length - merged.length - blocked.length);
   const rows: FiledRow[] = [];
+  if (autoflip.length) rows.push({ key: 'autoflip', label: 'Auto-apply turned on by your standing rule', count: autoflip.length, href: '/commerce#fixes', notes: autoflip });
+  if (merged.length) rows.push({ key: 'merged', label: `Branch${merged.length === 1 ? '' : 'es'} merged`, count: merged.length, opens: 'workorder', notes: merged });
+  if (blocked.length) rows.push({ key: 'blocked', label: 'Investigations Hermes started that came back blocked', count: blocked.length, opens: 'workorder', notes: blocked });
   if (hermes) rows.push({ key: 'recs', label: 'Compliance recommendations with a fix in hand', count: hermes, href: '/commerce' });
   if (theme.length) rows.push({ key: 'theme', label: 'Recommendations that need the theme', count: theme.length, href: '/commerce', notes: theme });
   if (done) rows.push({ key: 'workorders', label: `Work order${done === 1 ? '' : 's'} done`, count: done, opens: 'workorder' });
@@ -468,6 +514,40 @@ export function dispatchLabel(d: Delegate | null | undefined): string | null {
   return `Dispatch to Claude Code (${d.scope === 'edit' ? 'edit' : 'read-only'})`;
 }
 
+/** Which order a row gets (hq 0034 D2): read-only, or an edit on a branch. */
+export type DispatchMode = 'investigate' | 'edit';
+
+export interface DispatchChoice {
+  /** Absent: the one button a row had before v1.34. */
+  mode?: DispatchMode;
+  label: string;
+  title?: string;
+}
+
+export const INVESTIGATE_LABEL = 'Investigate';
+export const FIX_BRANCH_LABEL = 'Fix on a branch';
+export const BUILD_LABEL = 'Build it';
+
+/** The Dispatch buttons for a delegate row. A Foundry work-order row offers
+ * Investigate and, with the edit switch on, Fix on a branch; every other row
+ * keeps its one button. A row whose order is still out offers none, and one
+ * whose investigation is done only the edit. */
+export function dispatchChoices(item: Pick<WaitingItem, 'delegate' | 'workorder'>, editScope: boolean): DispatchChoice[] {
+  const d = item.delegate;
+  const label = dispatchLabel(d);
+  if (!d || !label) return [];
+  const state = item.workorder?.state;
+  if (state === 'pending' || state === 'running') return [];
+  if (d.target !== 'workorder' || d.repo !== 'foundry') return state === 'done' ? [] : [{ label }];
+  const edit: DispatchChoice = {
+    mode: 'edit',
+    label: FIX_BRANCH_LABEL,
+    title: 'Claude Code makes the change on a review branch in Foundry; nothing is merged until you click Merge',
+  };
+  const read: DispatchChoice = { mode: 'investigate', label: INVESTIGATE_LABEL, title: 'Claude Code reads and reports; it changes nothing' };
+  return [...(state === 'done' ? [] : [read]), ...(editScope ? [edit] : [])];
+}
+
 export const SNOOZE_DAYS = [1, 3, 7, 14, 30] as const;
 export const SNOOZE_DEFAULT = 7;
 
@@ -487,7 +567,7 @@ export interface DispatchResult {
 }
 
 /** One click on a work-order row (0023 D2); the server re-reads the row. */
-export async function dispatchRow(item: WaitingItem): Promise<DispatchResult> {
+export async function dispatchRow(item: WaitingItem, mode?: DispatchMode): Promise<DispatchResult> {
   const res = await apiFetch('/api/dispatch', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -500,10 +580,32 @@ export async function dispatchRow(item: WaitingItem): Promise<DispatchResult> {
       scope: item.scope,
       delegate: item.delegate,
       link: item.link,
+      ...(mode ? { mode } : {}),
     }),
   });
   if (!res.ok) throw new WaitingError(res.status, await detail(res, `Failed: ${res.status}`));
   return res.json();
+}
+
+/** Build it (hq 0034 D2): an edit order from a rec's finished read-only
+ * report; the server reads the report and carries its summary. */
+export async function buildOrder(reportId: string): Promise<DispatchResult> {
+  const res = await apiFetch('/api/dispatch/build', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ report_id: reportId }),
+  });
+  if (!res.ok) throw new WaitingError(res.status, await detail(res, `Failed: ${res.status}`));
+  return res.json();
+}
+
+export type MergeAction = 'merge' | 'discard';
+
+/** Merge or Discard an edit order's branch (hq 0034 D2). The click is a file
+ * the dispatcher acts on within a minute; a repeat click asks again. */
+export async function requestMerge(id: string, action: MergeAction): Promise<void> {
+  const res = await apiFetch(`/api/workorders/${encodeURIComponent(id)}/${action}`, { method: 'POST' });
+  if (!res.ok) throw new WaitingError(res.status, await detail(res, `Failed: ${res.status}`));
 }
 
 /** Snooze one rec. A 400 from the bridge is shown, never retried. */
@@ -544,6 +646,7 @@ export type RowStatus =
   | { kind: 'snoozed'; days: number }
   | { kind: 'fixed' }
   | { kind: 'dismissed' }
+  | { kind: 'requested'; action: MergeAction }
   | { kind: 'error'; message: string };
 
 export function rowStatusText(s: RowStatus): string {
@@ -563,6 +666,10 @@ export function rowStatusText(s: RowStatus): string {
       return 'Fix requested; the patch shows in Fixes after the fixer’s next run';
     case 'dismissed':
       return 'Dismissed; the report still opens from Filed';
+    case 'requested':
+      return s.action === 'merge'
+        ? 'Merge requested; the dispatcher merges it into Foundry’s main within a minute, or says why not'
+        : 'Discard requested; the dispatcher drops the branch within a minute';
     case 'error':
       return s.message;
   }
@@ -584,6 +691,20 @@ export interface WorkOrderReport {
   /** 0024 J4: set once the operator dismissed the row. */
   dismissedAt?: string | null;
   dismissNote?: string | null;
+  /** v1.34 (hq 0034): who issued the order. */
+  issuedBy?: string | null;
+  /** An edit order with a commit: waiting on the operator, then settled. */
+  review?: 'review' | 'merged' | 'discarded' | null;
+  commit?: string | null;
+  /** The order's goal, first line. */
+  goal?: string | null;
+  /** `patch` only on a report read by id. */
+  diff?: { stat: string; patch?: string } | null;
+  merge?: { result: 'merged' | 'refused' | 'discarded' | (string & {}); at?: string | null; reason?: string | null; commit?: string | null } | null;
+  mergeRequested?: MergeAction | null;
+  /** On a report read by id: Build it applies (a rec's finished read-only
+   * Foundry investigation, the edit switch on, no edit order yet). */
+  buildable?: boolean;
 }
 
 export async function fetchReports(): Promise<WorkOrderReport[]> {

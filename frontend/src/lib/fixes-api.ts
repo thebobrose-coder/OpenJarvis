@@ -178,6 +178,11 @@ export interface ClassStats extends FixClass {
    * verified count: 5 for `seo:foundry`, 10 for `seo:image_alt` (A17 D4),
    * 20 otherwise. See `suggestAt`. */
   suggest_at?: number;
+  /** v1.34 (hq 0034 D1): `code`, `foundry-copy` or `model-copy`, and how
+   * often the class was demoted in the last 30 days (twice: it waits for the
+   * operator's click). Absent before Hermes's build. */
+  family?: string | null;
+  demotions_30d?: number | null;
   /** v1.3.3 (A11): the writer's outcomes, as patch counts. */
   applied?: number;
   verified?: number;
@@ -524,6 +529,8 @@ export interface PolicyClass extends FixClass {
   since: string;
   rules_sha256: string;
   note?: string;
+  /** v1.34 (hq 0034 D1): "standing" when the class turned itself on. */
+  flipped_by?: string | null;
 }
 
 /** The policy file as OpenJarvis's backend reads it; missing: none auto-applies. */
@@ -531,6 +538,36 @@ export interface AutofixPolicy {
   exists: boolean;
   updated_at: string | null;
   classes: PolicyClass[];
+  /** v1.34 (hq 0034 D1): the operator's standing block; null without one. */
+  standing?: StandingBlock | null;
+}
+
+/** The families whose eligible classes turn auto-apply on by themselves. */
+export interface StandingBlock {
+  autoFlip?: string[];
+  set_by?: string;
+  set_at?: string;
+  decision?: string;
+}
+
+export type FixFamily = 'code' | 'foundry-copy' | 'model-copy';
+
+export const FAMILIES: { family: FixFamily; label: string; title: string }[] = [
+  { family: 'code', label: 'Code-only fixes', title: 'No model text; eligible after 5 verified patches' },
+  { family: 'foundry-copy', label: 'Foundry copy', title: 'The patch carries Foundry’s copy; eligible after 5 verified patches' },
+  { family: 'model-copy', label: 'Model-written copy', title: 'Model copy and compliance rewrites; eligible after 20 verified patches' },
+];
+
+export const familyLabel = (family: string | null | undefined) => FAMILIES.find((f) => f.family === family)?.label ?? family ?? null;
+
+/** Whether the standing block lets this family flip itself. */
+export const standingOn = (policy: AutofixPolicy | null | undefined, family: FixFamily) =>
+  Array.isArray(policy?.standing?.autoFlip) && policy!.standing!.autoFlip!.includes(family);
+
+/** One family's toggle: OpenJarvis's backend rewrites the block in the policy
+ * file; nothing goes to Hermes. */
+export function standingRequest(family: FixFamily, on: boolean): FixRequest {
+  return { path: '/api/commerce/fixes/standing', body: { family, on } };
 }
 
 /** Why the backend refused a tier change, in the operator's words. */

@@ -5,14 +5,18 @@ import { useAppStore } from './store';
 import type { RowActions } from '../components/Waiting/WaitingListView';
 import {
   POLL_MS,
+  buildOrder,
   dismissOrder,
   dispatchRow,
   fetchWaiting,
   fixRec,
   linkFor,
+  requestMerge,
   rowKey,
   snoozeRec,
+  type DispatchMode,
   type FiledRow,
+  type MergeAction,
   type RowStatus,
   type Waiting,
   type WaitingItem,
@@ -38,7 +42,10 @@ interface WaitingState {
   setReportOpen: (id: string | null) => void;
   /** Each acted-on row's state, by `kind:id`, shared by the bell and the panel. */
   rowStatus: Record<string, RowStatus>;
-  dispatch: (item: WaitingItem) => void;
+  dispatch: (item: WaitingItem, mode?: DispatchMode) => void;
+  /** Merge or Discard an edit order's branch, and Build it (hq 0034 D2). */
+  merge: (id: string, action: MergeAction) => Promise<boolean>;
+  build: (reportId: string) => Promise<boolean>;
   snooze: (item: WaitingItem, days: number) => void;
   /** Fix it (0024 J1) and Dismiss (J4). */
   fix: (item: WaitingItem) => void;
@@ -109,7 +116,7 @@ export function WaitingProvider({ children }: { children: ReactNode }) {
   const fail = (e: unknown) => ({ kind: 'error' as const, message: e instanceof Error ? e.message : String(e) });
 
   const dispatch = useCallback(
-    (item: WaitingItem) => {
+    (item: WaitingItem, mode?: DispatchMode) => {
       // A desk target writes nothing: the row goes to the Commerce desk as context.
       if (item.delegate?.target === 'desk') {
         setBellOpen(false);
@@ -118,7 +125,7 @@ export function WaitingProvider({ children }: { children: ReactNode }) {
         return;
       }
       mark(item, { kind: 'busy' });
-      dispatchRow(item).then(
+      dispatchRow(item, mode).then(
         (r) => {
           mark(item, { kind: 'dispatched', orderId: r.order_id, waits: r.waits_for_tomorrow, decided: r.decided, decideError: r.decide_error });
           void refresh();
@@ -177,9 +184,53 @@ export function WaitingProvider({ children }: { children: ReactNode }) {
     [mark, refresh],
   );
 
+  /** Merge or Discard a reviewed branch (hq 0034 D2), under the report's
+   * `review:<id>` key. Resolves true once the click is written. */
+  const merge = useCallback(
+    (id: string, action: MergeAction) => {
+      const key = { kind: 'review', id } as WaitingItem;
+      mark(key, { kind: 'busy' });
+      return requestMerge(id, action).then(
+        () => {
+          mark(key, { kind: 'requested', action });
+          void refresh();
+          return true;
+        },
+        (e) => {
+          mark(key, fail(e));
+          return false;
+        },
+      );
+    },
+    [mark, refresh],
+  );
+
+  /** Build it (hq 0034 D2), under the report's `build:<id>` key. */
+  const build = useCallback(
+    (reportId: string) => {
+      const key = { kind: 'build', id: reportId } as WaitingItem;
+      mark(key, { kind: 'busy' });
+      return buildOrder(reportId).then(
+        (r) => {
+          mark(key, { kind: 'dispatched', orderId: r.order_id, waits: r.waits_for_tomorrow, decided: null, decideError: null });
+          void refresh();
+          return true;
+        },
+        (e) => {
+          mark(key, fail(e));
+          return false;
+        },
+      );
+    },
+    [mark, refresh],
+  );
+
+  const editScope = waiting?.edit_scope === true;
   const rowActions = useMemo<RowActions>(
     () => ({
       status: rowStatus,
+      editScope,
+      onOpenReport: (id) => setReportOpen(id),
       onDispatch: dispatch,
       onSnooze: snooze,
       onFix: fix,
@@ -189,7 +240,7 @@ export function WaitingProvider({ children }: { children: ReactNode }) {
         navigate(href);
       },
     }),
-    [rowStatus, dispatch, snooze, fix, dismiss, navigate],
+    [rowStatus, editScope, dispatch, snooze, fix, dismiss, navigate],
   );
 
   const value = useMemo(
@@ -212,9 +263,11 @@ export function WaitingProvider({ children }: { children: ReactNode }) {
       snooze,
       fix,
       dismiss,
+      merge,
+      build,
       rowActions,
     }),
-    [waiting, error, loading, receivedAt, refresh, decisionsOpen, g1Open, bellOpen, reportOpen, rowStatus, dispatch, snooze, fix, dismiss, rowActions],
+    [waiting, error, loading, receivedAt, refresh, decisionsOpen, g1Open, bellOpen, reportOpen, rowStatus, dispatch, snooze, fix, dismiss, merge, build, rowActions],
   );
   return <WaitingContext.Provider value={value}>{children}</WaitingContext.Provider>;
 }

@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCheck, Pause, Play, Wrench, X } from 'lucide-react';
 import {
+  FAMILIES,
   FIX_SOURCES,
   FIX_STATUSES,
   type AutofixPolicy,
+  type FixFamily,
   REFUSAL_REASON,
   charCount,
+  familyLabel,
+  standingOn,
   foundryCopyLabel,
   isWaiting,
   needsOperator,
@@ -493,12 +497,67 @@ export function TierControl({
   );
 }
 
+/** Whether the policy file says the standing rule turned this class on. */
+export function flippedByStanding(c: ClassStats, policy: AutofixPolicy | null | undefined): boolean {
+  return !!policy?.classes.some((p) => classKey(p) === classKey(c) && p.flipped_by === 'standing');
+}
+
+export const STANDING_RULE =
+  'Your standing rule: an eligible class in a ticked family turns auto-apply on by itself after the daily verify run. A class demoted twice in 30 days waits for your click.';
+
+/** The standing block's three family toggles (hq 0034 D1), the operator's,
+ * from this machine: each writes the policy file through OpenJarvis's
+ * backend. Unticking a family stops its classes flipping themselves; it
+ * lowers nothing already on. */
+export function StandingRule({
+  policy,
+  pending,
+  onSet,
+}: {
+  policy: AutofixPolicy;
+  pending: FixFamily | null;
+  onSet: (family: FixFamily, on: boolean) => Promise<boolean>;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5 rounded-lg p-2.5" data-standing style={{ background: 'var(--color-bg-secondary)' }}>
+      <span className="text-ui-11" style={{ color: 'var(--color-text-secondary)' }}>
+        {STANDING_RULE}
+      </span>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        {FAMILIES.map((f) => {
+          const on = standingOn(policy, f.family);
+          return (
+            <label key={f.family} className="flex items-center gap-1.5 text-ui-12 cursor-pointer" title={f.title} style={{ color: 'var(--color-text)' }}>
+              <input
+                type="checkbox"
+                data-standing-family={f.family}
+                checked={on}
+                disabled={pending != null}
+                onChange={() => void onSet(f.family, !on)}
+              />
+              {f.label}
+            </label>
+          );
+        })}
+      </div>
+      {policy.standing?.set_at && (
+        <span className="text-ui-10-5" style={{ color: 'var(--color-text-tertiary)' }}>
+          Set {policy.standing.set_at}
+          {policy.standing.decision ? ` · hq ${policy.standing.decision}` : ''}
+        </span>
+      )}
+    </div>
+  );
+}
+
 function ClassPanel({
   classes,
   storeNames,
   policy,
   tierPending,
   onSetTier,
+  standingPending,
+  onSetStanding,
   initialView = 'cards',
 }: {
   classes: ClassStats[];
@@ -506,9 +565,12 @@ function ClassPanel({
   policy?: AutofixPolicy | null;
   tierPending?: string | null;
   onSetTier?: (c: ClassStats, tier: 0 | 1) => Promise<boolean>;
+  standingPending?: FixFamily | null;
+  onSetStanding?: (family: FixFamily, on: boolean) => Promise<boolean>;
   initialView?: ClassView;
 }) {
   const [view, setView] = useState<ClassView>(initialView);
+  const standing = policy && onSetStanding ? <StandingRule policy={policy} pending={standingPending ?? null} onSet={onSetStanding} /> : null;
   return (
     <DashboardPanel
       icon={CheckCheck}
@@ -531,12 +593,16 @@ function ClassPanel({
       }
     >
       {classes.length === 0 ? (
-        <Quiet>No fix classes yet.</Quiet>
+        <div className="flex flex-col gap-2">
+          {standing}
+          <Quiet>No fix classes yet.</Quiet>
+        </div>
       ) : view === 'cards' ? (
         <div className="flex flex-col gap-2" data-class-cards>
           <p className="text-ui-11" data-policy-line style={{ color: 'var(--color-text-secondary)' }}>
             {policyLine(policy)}
           </p>
+          {standing}
           {classes.map((c) => {
             const label = `${storeNames[c.store] ?? c.store} · ${ruleLabel(c.rule)} · ${c.field}`;
             const listed = inPolicy(c, policy);
@@ -557,6 +623,16 @@ function ClassPanel({
                     </Chip>
                   )}
                   {(c.auto_applied ?? 0) > 0 && <Chip tone="muted">{num(c.auto_applied ?? 0)} auto applied</Chip>}
+                  {c.family && (
+                    <span data-family={c.family}>
+                      <Chip tone="muted" title="The family its auto-apply bar and the standing rule go by">{familyLabel(c.family)}</Chip>
+                    </span>
+                  )}
+                  {flippedByStanding(c, policy) && (
+                    <span data-flipped-by="standing">
+                      <Chip tone="accent" title="Auto-apply was turned on by your standing rule, not by a click">standing rule</Chip>
+                    </span>
+                  )}
                 </div>
                 <span className="text-ui-11" data-progress={suggestAt(c)} style={{ color: c.eligible ? 'var(--color-success)' : 'var(--color-text-tertiary)' }}>
                   {c.eligible ? 'Eligible for auto-apply' : progressText(c)}
@@ -585,6 +661,7 @@ function ClassPanel({
           <p className="text-ui-11 mb-1.5" data-policy-line style={{ color: 'var(--color-text-secondary)' }}>
             {policyLine(policy)}
           </p>
+          {standing && <div className="mb-2">{standing}</div>}
           <table className="w-full text-ui-12">
             <thead>
               <tr className="text-left" style={{ color: 'var(--color-text-tertiary)' }}>
@@ -701,6 +778,9 @@ export interface FixesTabProps {
   policy?: AutofixPolicy | null;
   tierPending?: string | null;
   onSetTier?: (c: ClassStats, tier: 0 | 1) => Promise<boolean>;
+  /** v1.34 (hq 0034 D1): the standing rule's three family toggles. */
+  standingPending?: FixFamily | null;
+  onSetStanding?: (family: FixFamily, on: boolean) => Promise<boolean>;
   /** For tests: which view opens first. */
   initialView?: FixView;
   /** A fix to open on (a link from another panel): its view opens, and the archive pages far enough to show it. */
@@ -733,6 +813,8 @@ export function FixesTab({
   policy,
   tierPending,
   onSetTier,
+  standingPending,
+  onSetStanding,
   initialView = 'needs',
   initialFocus = null,
   onOpenFinding,
@@ -1059,6 +1141,8 @@ export function FixesTab({
           policy={policy}
           tierPending={tierPending}
           onSetTier={onSetTier}
+          standingPending={standingPending}
+          onSetStanding={onSetStanding}
           initialView={classView}
         />
       )}

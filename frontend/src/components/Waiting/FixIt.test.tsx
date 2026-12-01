@@ -97,7 +97,7 @@ describe('Fix it (hq 0024 J1)', () => {
 
   it('a fix: false rec renders Dispatch or nothing, as before', () => {
     const del = list([DELEGATE], 'delegate');
-    expect(del).toContain('Dispatch to Claude Code (read-only)');
+    expect(del).toContain('>Investigate<');
     expect(del).not.toContain('>Fix it<');
     // A row without the field reads as fix: false.
     const plain = list([item({ fix: undefined })]);

@@ -7,7 +7,9 @@ import {
   fixRequest,
   postFix,
   tierRequest,
+  standingRequest,
   type AutofixPolicy,
+  type FixFamily,
   type CatalogFixes,
   type ClassStats,
   type ClassAction,
@@ -121,6 +123,7 @@ export function useCatalogFixes() {
   const [pausedLocal, setPausedLocal] = useState<boolean | null>(null);
   const [policy, setPolicy] = useState<AutofixPolicy | null>(null);
   const [tierPending, setTierPending] = useState<string | null>(null);
+  const [standingPending, setStandingPending] = useState<FixFamily | null>(null);
 
   const pendingRef = useRef(pending);
   pendingRef.current = pending;
@@ -265,7 +268,29 @@ export function useCatalogFixes() {
     [load, loadPolicy],
   );
 
+  /** Turn one family's self-flip on or off (hq 0034 D1): the backend rewrites
+   * the standing block in the policy file. Resolves true when written. */
+  const setStanding = useCallback(
+    async (family: FixFamily, on: boolean) => {
+      setStandingPending(family);
+      try {
+        const message = tierOutcome(await postFix(standingRequest(family, on)));
+        await loadPolicy();
+        if (message) setNotice(message);
+        return !message;
+      } catch {
+        setNotice('Couldn’t reach OpenJarvis’s server.');
+        return false;
+      } finally {
+        setStandingPending(null);
+      }
+    },
+    [loadPolicy],
+  );
+
   return {
+    standingPending,
+    setStanding,
     data,
     loading,
     error,

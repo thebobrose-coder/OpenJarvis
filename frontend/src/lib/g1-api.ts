@@ -26,6 +26,10 @@ export interface G1Item {
   severity?: G1Severity | null;
   /** v0.2: the card's numbered list, in the card's order. */
   escalationReasons?: G1Reason[] | null;
+  /** v0.3 (hq 0034 D4): set when the item publishes under the operator's
+   *  standing approval at `publishAt` unless decided first; null or absent
+   *  otherwise (and before Foundry's deploy). */
+  standing?: G1Standing | null;
   /** Where it posts; an episode's tags. */
   targets: string[] | null;
   motion: { release: string; beat: string | null } | null;
@@ -33,6 +37,24 @@ export interface G1Item {
   decidable: boolean;
   hasStill: boolean;
   hasClip: boolean;
+}
+
+export interface G1Standing {
+  publishAt: string;
+  lane?: string | null;
+  streak?: number | null;
+}
+
+/** "Publishes 14:30 under your standing approval (in 3 h 12 min)": the local
+ * time and what is left of the hold. Null without a readable `publishAt`. */
+export function standingLine(standing: G1Standing | null | undefined, now: number): string | null {
+  const t = standing ? Date.parse(standing.publishAt) : NaN;
+  if (Number.isNaN(t)) return null;
+  const d = new Date(t);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const min = Math.floor((t - now) / 60000);
+  const left = min <= 0 ? 'due now' : min < 60 ? `in ${min} min` : `in ${Math.floor(min / 60)} h ${min % 60} min`;
+  return `Publishes ${pad(d.getHours())}:${pad(d.getMinutes())} under your standing approval (${left})`;
 }
 
 /** `unrated` is read as a possible block (foundry-g1-mirror.md v0.2). */

@@ -7,7 +7,7 @@ import {
   SNOOZE_DEFAULT,
   TABS,
   ago,
-  dispatchLabel,
+  dispatchChoices,
   dueLabel,
   filedRows,
   fmtAge,
@@ -19,8 +19,12 @@ import {
   rowKey,
   rowStatusText,
   staleSources,
+  workorderLabel,
+  type DispatchChoice,
+  type DispatchMode,
   type FiledRow,
   type Lane,
+  type ReviewState,
   type RowStatus,
   type StaleNote,
   type Waiting,
@@ -48,7 +52,12 @@ export const isOpenable = (item: WaitingItem) =>
  * Fix it on a product-copy rec and Dismiss on a work-order row (hq 0024). */
 export interface RowActions {
   status: Record<string, RowStatus>;
-  onDispatch: (item: WaitingItem) => void;
+  /** `mode` (hq 0034 D2): Investigate or Fix on a branch on a Foundry row. */
+  onDispatch: (item: WaitingItem, mode?: DispatchMode) => void;
+  /** Whether edit orders are switched on (`[dispatch] edit_scope`). */
+  editScope?: boolean;
+  /** Open one work-order report ("plan ready"). */
+  onOpenReport?: (orderId: string) => void;
   onSnooze: (item: WaitingItem, days: number) => void;
   onFix?: (item: WaitingItem) => void;
   onDismiss?: (item: WaitingItem, note: string) => void;
@@ -103,8 +112,27 @@ export function DismissControl({ id, busy, onDismiss, onArmed }: { id: string; b
   );
 }
 
-function Actions({ item, actions, armed, setArmed }: { item: WaitingItem; actions: RowActions; armed: boolean; setArmed: (b: boolean) => void }) {
+export function Actions({
+  item,
+  actions,
+  armed,
+  setArmed,
+  startPick,
+}: {
+  item: WaitingItem;
+  actions: RowActions;
+  armed: boolean;
+  setArmed: (b: boolean) => void;
+  /** Open with this button's confirm showing (tests). */
+  startPick?: number;
+}) {
   const [days, setDays] = useState<number>(SNOOZE_DEFAULT);
+  // Which Dispatch button is waiting on its confirm (a row can have two).
+  const [pick, setPick] = useState<number | null>(startPick ?? null);
+  const disarm = () => {
+    setPick(null);
+    setArmed(false);
+  };
   // A company-site notice has no action: the row only opens its card (v1.27).
   if (item.kind === 'notice') return null;
   const status = actions.status[rowKey(item)];
@@ -112,14 +140,42 @@ function Actions({ item, actions, armed, setArmed }: { item: WaitingItem; action
   const lane = laneOf(item);
   // A product-copy rec is fixed, never dispatched (0024 D1).
   const fixable = item.kind === 'rec' && item.fix === true && lane !== 'fyi' && !!actions.onFix;
-  const label = fixable ? 'Fix it' : lane === 'delegate' && item.fix !== true ? dispatchLabel(item.delegate) : null;
+  // v1.34 (hq 0034 D2): a Foundry row offers Investigate and Fix on a branch.
+  const choices: DispatchChoice[] = fixable
+    ? [{ label: 'Fix it', title: 'The catalog fixer writes the copy as a patch in Fixes; you tick it there' }]
+    : lane === 'delegate' && item.fix !== true
+    ? dispatchChoices(item, actions.editScope === true)
+    : [];
+  const choice = pick == null ? null : choices[pick] ?? null;
   const snoozable = item.kind === 'rec' && lane !== 'fyi';
   const dismissable = item.kind === 'workorder' && !!actions.onDismiss;
   const patchId = item.kind === 'rec' ? item.fix_patch_id : null;
+  const order = workorderLabel(item.workorder);
   const done = status != null && status.kind !== 'busy' && status.kind !== 'error';
-  if (!label && !snoozable && !dismissable && !patchId) return null;
+  if (choices.length === 0 && !snoozable && !dismissable && !patchId && !order) return null;
   return (
     <div className="flex flex-col gap-1 px-2 pb-1.5">
+      {order === 'investigating' && (
+        <span data-workorder={item.workorder!.state}>
+          <Chip tone="muted" title={`Work order ${item.workorder!.id}`}>
+            investigating
+          </Chip>
+        </span>
+      )}
+      {order === 'plan ready' && (
+        <span className="flex items-center gap-1.5 text-ui-11">
+          <button
+            type="button"
+            data-plan-ready={item.workorder!.id}
+            onClick={() => actions.onOpenReport?.(item.workorder!.id)}
+            className="cursor-pointer underline"
+            style={{ background: 'transparent', border: 'none', padding: 0, color: 'var(--color-accent)' }}
+            title="Open the work-order report: the plan is there"
+          >
+            plan ready
+          </button>
+        </span>
+      )}
       {patchId && (
         <span className="flex items-center gap-1.5 text-ui-11">
           <button
@@ -138,35 +194,40 @@ function Actions({ item, actions, armed, setArmed }: { item: WaitingItem; action
       {!done && (
         <div className="flex flex-wrap items-center gap-1.5">
           {dismissable && <DismissControl id={String(item.id)} busy={busy} onDismiss={(note) => actions.onDismiss!(item, note)} onArmed={setArmed} />}
-          {label &&
-            (armed ? (
-              <>
-                <span data-confirm-dispatch={rowKey(item)}>
-                  <SmallButton
-                    tone="accent"
-                    disabled={busy}
-                    onClick={() => {
-                      setArmed(false);
-                      if (fixable) actions.onFix!(item);
-                      else actions.onDispatch(item);
-                    }}
-                  >
-                    Confirm: {label}
-                  </SmallButton>
-                </span>
-                <SmallButton onClick={() => setArmed(false)}>Cancel</SmallButton>
-              </>
-            ) : (
-              <span data-dispatch={rowKey(item)} data-fix={fixable ? rowKey(item) : undefined}>
+          {choice ? (
+            <>
+              <span data-confirm-dispatch={rowKey(item)} data-mode={choice.mode}>
                 <SmallButton
+                  tone="accent"
                   disabled={busy}
-                  onClick={() => setArmed(true)}
-                  title={fixable ? 'The catalog fixer writes the copy as a patch in Fixes; you tick it there' : undefined}
+                  onClick={() => {
+                    disarm();
+                    if (fixable) actions.onFix!(item);
+                    else actions.onDispatch(item, choice.mode);
+                  }}
                 >
-                  {label}
+                  Confirm: {choice.label}
                 </SmallButton>
               </span>
-            ))}
+              <SmallButton onClick={disarm}>Cancel</SmallButton>
+            </>
+          ) : (
+            !armed &&
+            choices.map((c, i) => (
+              <span key={c.label} data-dispatch={rowKey(item)} data-mode={c.mode} data-fix={fixable ? rowKey(item) : undefined}>
+                <SmallButton
+                  disabled={busy}
+                  onClick={() => {
+                    setPick(i);
+                    setArmed(true);
+                  }}
+                  title={c.title}
+                >
+                  {c.label}
+                </SmallButton>
+              </span>
+            ))
+          )}
           {snoozable && !armed && (
             <span className="flex items-center gap-1">
               <select
@@ -203,6 +264,31 @@ function Actions({ item, actions, armed, setArmed }: { item: WaitingItem; action
         </span>
       )}
     </div>
+  );
+}
+
+/** A review row's own lines (hq 0034 D2): what the commit changed, a refused
+ * Merge's reason, a click still with the dispatcher. Merge and Discard are in
+ * the report the row opens, next to the diff. */
+function ReviewLines({ review }: { review: ReviewState }) {
+  return (
+    <>
+      {review.stat && (
+        <span className="font-mono text-ui-10-5" data-review-stat style={{ color: 'var(--color-text-secondary)' }}>
+          {review.stat}
+        </span>
+      )}
+      {review.refused && (
+        <span className="text-ui-11" data-review-refused style={{ color: 'var(--color-error)' }}>
+          Merge refused: {review.refused}. Open it to merge again.
+        </span>
+      )}
+      {review.requested && (
+        <span className="text-ui-11" data-review-requested={review.requested} style={{ color: 'var(--color-text-secondary)' }}>
+          {rowStatusText({ kind: 'requested', action: review.requested })}
+        </span>
+      )}
+    </>
   );
 }
 
@@ -272,6 +358,7 @@ function Row({
             {detail}
           </span>
         )}
+        {item.review && <ReviewLines review={item.review} />}
       </button>
       {actions && <Actions item={item} actions={actions} armed={armed} setArmed={setArmed} />}
     </li>

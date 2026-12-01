@@ -1,9 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Drawer } from '../shared/Drawer';
 import { X } from 'lucide-react';
-import { Chip, Quiet } from '../shared/ui';
+import { Chip, Quiet, SmallButton } from '../shared/ui';
 import { useWaiting } from '../../lib/WaitingContext';
-import { ago, fetchReport, fetchReports, rowStatusText, type RowStatus, type WorkOrderReport } from '../../lib/waiting-api';
+import { BUILD_LABEL, ago, fetchReport, fetchReports, rowStatusText, type MergeAction, type RowStatus, type WorkOrderReport } from '../../lib/waiting-api';
 import { DismissControl } from './WaitingListView';
 
 const STATUS_TONE: Record<string, 'success' | 'error' | 'warning'> = {
@@ -35,15 +35,173 @@ const shortDate = (iso: string) => {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 };
 
-/** One report, read-only but for Dismiss (0023 O4, 0024 J4). */
+/** Merge and Discard on a reviewed branch (hq 0034 D2). */
+export interface ReportReview {
+  status?: RowStatus;
+  onMerge: (id: string, action: MergeAction) => void;
+}
+
+/** Build it on a rec's finished investigation (hq 0034 D2). */
+export interface ReportBuild {
+  status?: RowStatus;
+  onBuild: (id: string) => void;
+}
+
+function StatusLine({ status }: { status?: RowStatus }) {
+  if (!status || status.kind === 'busy') return null;
+  return (
+    <span className="text-ui-11" data-row-status={status.kind} style={{ color: status.kind === 'error' ? 'var(--color-error)' : 'var(--color-text-secondary)' }}>
+      {rowStatusText(status)}
+    </span>
+  );
+}
+
+export const MERGE_CONFIRM = 'Merge this branch into Foundry’s main? Nothing is pushed or deployed.';
+export const DISCARD_CONFIRM = 'Discard this branch? Its changes are dropped.';
+export const BUILD_CONFIRM = 'Have Claude Code build this on a review branch in Foundry? Nothing is merged until you click Merge.';
+
+/** Build it: an edit order from this investigation, behind a two-step confirm. */
+function BuildControl({ id, status, onBuild, startArmed = false }: { id: string; status?: RowStatus; onBuild: (id: string) => void; startArmed?: boolean }) {
+  const [armed, setArmed] = useState(startArmed);
+  const busy = status?.kind === 'busy';
+  const sent = status?.kind === 'dispatched';
+  return (
+    <div className="flex flex-col gap-1" data-build={id}>
+      {!sent &&
+        (armed ? (
+          <span className="flex flex-wrap items-center gap-1.5">
+            <span role="note">{BUILD_CONFIRM}</span>
+            <span data-confirm-build={id}>
+              <SmallButton
+                tone="accent"
+                disabled={busy}
+                onClick={() => {
+                  setArmed(false);
+                  onBuild(id);
+                }}
+              >
+                Confirm: {BUILD_LABEL}
+              </SmallButton>
+            </span>
+            <SmallButton onClick={() => setArmed(false)}>Cancel</SmallButton>
+          </span>
+        ) : (
+          <span>
+            <SmallButton disabled={busy} onClick={() => setArmed(true)} title="Write an edit order that carries this report’s summary">
+              {BUILD_LABEL}
+            </SmallButton>
+          </span>
+        ))}
+      <StatusLine status={status} />
+    </div>
+  );
+}
+
+/** An edit order's commit (hq 0034 D2): what changed, the diff, and Merge or
+ * Discard behind a two-step confirm. A refused Merge shows why and is offered
+ * again; a settled branch shows how it ended. */
+function ReviewBlock({ report, review, startArmed }: { report: WorkOrderReport; review?: ReportReview; startArmed?: MergeAction }) {
+  const [arm, setArm] = useState<MergeAction | null>(startArmed ?? null);
+  const merge = report.merge;
+  const waiting = report.review === 'review';
+  const busy = review?.status?.kind === 'busy';
+  const requested = review?.status?.kind === 'requested' ? review.status.action : report.mergeRequested ?? null;
+  return (
+    <div className="flex flex-col gap-2" data-review={report.review ?? undefined}>
+      {report.commit && (
+        <Field label="Commit">
+          <span className="font-mono">{report.commit.slice(0, 12)}</span>
+        </Field>
+      )}
+      {report.review === 'merged' && (
+        <span data-merged style={{ color: 'var(--color-success)' }}>
+          Merged {(merge?.commit ?? report.commit ?? '').slice(0, 7)} into Foundry’s main. Nothing was pushed or deployed.
+        </span>
+      )}
+      {report.review === 'discarded' && <span data-discarded>Discarded: the branch is gone.</span>}
+      {waiting && merge?.result === 'refused' && (
+        <span role="alert" data-refused style={{ color: 'var(--color-error)' }}>
+          Merge refused: {merge.reason ?? 'no reason given'}.
+        </span>
+      )}
+      {report.diff?.stat && (
+        <Field label="Changed">
+          <pre className="font-mono text-ui-11 whitespace-pre overflow-x-auto m-0" data-diff-stat>
+            {report.diff.stat}
+          </pre>
+        </Field>
+      )}
+      {report.diff?.patch != null && (
+        <Field label="Diff">
+          <pre
+            className="font-mono text-ui-11 whitespace-pre overflow-auto rounded-md p-2 m-0 max-h-[50vh]"
+            data-diff-patch
+            style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
+          >
+            {report.diff.patch || 'The report has no patch text.'}
+          </pre>
+        </Field>
+      )}
+      {waiting &&
+        review &&
+        (arm ? (
+          <span className="flex flex-wrap items-center gap-1.5">
+            <span role="note">{arm === 'merge' ? MERGE_CONFIRM : DISCARD_CONFIRM}</span>
+            <span data-confirm-merge={arm}>
+              <SmallButton
+                tone={arm === 'merge' ? 'success' : 'error'}
+                disabled={busy}
+                onClick={() => {
+                  setArm(null);
+                  review.onMerge(report.id, arm);
+                }}
+              >
+                Confirm: {arm === 'merge' ? 'Merge' : 'Discard'}
+              </SmallButton>
+            </span>
+            <SmallButton onClick={() => setArm(null)}>Cancel</SmallButton>
+          </span>
+        ) : (
+          <span className="flex flex-wrap items-center gap-1.5">
+            <span data-merge={report.id}>
+              <SmallButton tone="success" disabled={busy} onClick={() => setArm('merge')}>
+                {merge?.result === 'refused' ? 'Merge again' : 'Merge'}
+              </SmallButton>
+            </span>
+            <span data-discard={report.id}>
+              <SmallButton tone="error" disabled={busy} onClick={() => setArm('discard')}>
+                Discard
+              </SmallButton>
+            </span>
+          </span>
+        ))}
+      {waiting && requested && review?.status?.kind !== 'error' && (
+        <span className="text-ui-11" data-merge-requested={requested} style={{ color: 'var(--color-text-secondary)' }}>
+          {rowStatusText({ kind: 'requested', action: requested })}
+        </span>
+      )}
+      {review?.status?.kind === 'error' && <StatusLine status={review.status} />}
+    </div>
+  );
+}
+
+/** One report: read-only but for Dismiss (0023 O4, 0024 J4) and, v1.34, Build
+ * it on a finished investigation and Merge or Discard on a reviewed branch. */
 export function ReportView({
   report,
   now,
   dismiss,
+  review,
+  build,
+  startArmed,
 }: {
   report: WorkOrderReport;
   now: number;
   dismiss?: ReportDismiss;
+  review?: ReportReview;
+  build?: ReportBuild;
+  /** Open with this confirm showing (tests). */
+  startArmed?: MergeAction | 'build';
 }) {
   return (
     <article className="flex flex-col gap-2" data-report={report.id}>
@@ -90,9 +248,12 @@ export function ReportView({
         </Field>
       )}
       {report.reason && <Field label="Reason">{report.reason}</Field>}
+      {report.goal && <Field label="Goal">{report.goal}</Field>}
       <Field label="Summary">
         <span className="whitespace-pre-wrap">{report.summary ?? 'No summary in the report.'}</span>
       </Field>
+      {report.buildable && build && <BuildControl id={report.id} status={build.status} onBuild={build.onBuild} startArmed={startArmed === 'build'} />}
+      {report.review && <ReviewBlock report={report} review={review} startArmed={startArmed === 'merge' || startArmed === 'discard' ? startArmed : undefined} />}
     </article>
   );
 }
@@ -104,13 +265,17 @@ export function ReportsView({
   now,
   status = {},
   onDismiss,
+  onMerge,
+  onBuild,
 }: {
   reports: WorkOrderReport[];
   open: string;
   now: number;
-  /** Row states by `workorder:<id>`. */
+  /** Row states by `workorder:<id>`, `review:<id>` and `build:<id>`. */
   status?: Record<string, RowStatus>;
   onDismiss?: (id: string, note: string) => void;
+  onMerge?: (id: string, action: MergeAction) => void;
+  onBuild?: (id: string) => void;
 }) {
   const shown = open === '*' ? reports : reports.filter((r) => r.id === open);
   if (shown.length === 0) return <Quiet>{open === '*' ? 'No work-order reports in the last 7 days.' : 'That report is gone.'}</Quiet>;
@@ -122,6 +287,8 @@ export function ReportsView({
           report={r}
           now={now}
           dismiss={onDismiss ? { status: status[`workorder:${r.id}`], onDismiss } : undefined}
+          review={onMerge ? { status: status[`review:${r.id}`], onMerge } : undefined}
+          build={onBuild ? { status: status[`build:${r.id}`], onBuild } : undefined}
         />
       ))}
     </div>
@@ -130,7 +297,7 @@ export function ReportsView({
 
 /** The drawer shell: reads the 7-day list ('*'), or one report by id at any age. */
 export function ReportsDrawer() {
-  const { reportOpen, setReportOpen, rowStatus, dismiss } = useWaiting();
+  const { reportOpen, setReportOpen, rowStatus, dismiss, merge, build } = useWaiting();
   const [reports, setReports] = useState<WorkOrderReport[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
@@ -149,6 +316,18 @@ export function ReportsDrawer() {
     void dismiss({ kind: 'workorder', id }, note).then((ok) => ok && setReload((n) => n + 1));
   };
 
+  // The dispatcher answers a Merge or Discard within a minute: look again then.
+  const onMerge = (id: string, action: MergeAction) => {
+    void merge(id, action).then((ok) => {
+      if (!ok) return;
+      setReload((n) => n + 1);
+      window.setTimeout(() => setReload((n) => n + 1), 75 * 1000);
+    });
+  };
+  const onBuild = (id: string) => {
+    void build(id).then((ok) => ok && setReload((n) => n + 1));
+  };
+
   if (!reportOpen) return null;
   return (
     <Drawer open onClose={() => setReportOpen(null)} label="Work-order reports" width="narrow">
@@ -160,7 +339,7 @@ export function ReportsDrawer() {
           <X size={16} />
         </button>
       </header>
-      {reports ? <ReportsView reports={reports} open={reportOpen} now={Date.now()} status={rowStatus} onDismiss={onDismiss} /> : <Quiet>{error ?? 'Loading…'}</Quiet>}
+      {reports ? <ReportsView reports={reports} open={reportOpen} now={Date.now()} status={rowStatus} onDismiss={onDismiss} onMerge={onMerge} onBuild={onBuild} /> : <Quiet>{error ?? 'Loading…'}</Quiet>}
     </Drawer>
   );
 }

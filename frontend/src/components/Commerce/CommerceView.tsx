@@ -54,7 +54,7 @@ export type FixesProps = Pick<
   | 'notice'
   | 'clearNotice'
 > &
-  Partial<Pick<CatalogFixesState, 'policy' | 'tierPending' | 'setTier'>>;
+  Partial<Pick<CatalogFixesState, 'policy' | 'tierPending' | 'setTier' | 'standingPending' | 'setStanding'>>;
 
 export interface CommerceViewProps {
   feeds: FeedStates;
@@ -246,6 +246,8 @@ export function CommerceView({
           policy={fixes.policy}
           tierPending={fixes.tierPending}
           onSetTier={fixes.setTier}
+          standingPending={fixes.standingPending}
+          onSetStanding={fixes.setStanding}
           initialFocus={fixTarget}
         />
       ) : tab === 'compliance' ? (
