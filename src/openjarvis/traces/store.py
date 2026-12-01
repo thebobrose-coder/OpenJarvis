@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import sqlite3
@@ -12,6 +13,14 @@ from typing import Any, List, Optional
 
 from openjarvis.core.events import Event, EventBus, EventType
 from openjarvis.core.types import StepType, Trace, TraceStep
+
+
+def _json_default(value: Any) -> str:
+    """Store bytes (e.g. Gemini thought_signature on tool calls) as base64 text."""
+    if isinstance(value, (bytes, bytearray)):
+        return base64.b64encode(bytes(value)).decode("ascii")
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
 
 _CREATE_TRACES = """\
 CREATE TABLE IF NOT EXISTS traces (
@@ -59,6 +68,33 @@ CREATE VIRTUAL TABLE IF NOT EXISTS traces_fts USING fts5(
 
 _FTS_SYNC_INSERT = """\
 CREATE TRIGGER IF NOT EXISTS traces_fts_ai AFTER INSERT ON traces BEGIN
+    INSERT INTO traces_fts(rowid, trace_id, query, result, agent)
+    VALUES (new.rowid, new.trace_id, new.query, new.result, new.agent);
+END;
+"""
+
+# The delete/update halves of the FTS5 external-content sync pair. Without
+# them a row removed from `traces` keeps its index entry: the stored strings
+# are not retained (external content), but the full inverted index is, so
+# every token of the deleted query and result stays matchable and present in
+# the file, and reads through the index start failing with "missing row N
+# from content table". Nothing in-tree deletes traces today, but there is no
+# retention either, so operators prune by hand — and that is the path that
+# breaks.
+_FTS_SYNC_DELETE = """\
+CREATE TRIGGER IF NOT EXISTS traces_fts_ad AFTER DELETE ON traces BEGIN
+    INSERT INTO traces_fts(traces_fts, rowid, trace_id, query, result, agent)
+    VALUES ('delete', old.rowid, old.trace_id, old.query, old.result, old.agent);
+END;
+"""
+
+# Currently defensive: the only UPDATE in this module touches `feedback`,
+# which is not indexed. It matters the moment anything updates an indexed
+# column, and costs nothing until then.
+_FTS_SYNC_UPDATE = """\
+CREATE TRIGGER IF NOT EXISTS traces_fts_au AFTER UPDATE ON traces BEGIN
+    INSERT INTO traces_fts(traces_fts, rowid, trace_id, query, result, agent)
+    VALUES ('delete', old.rowid, old.trace_id, old.query, old.result, old.agent);
     INSERT INTO traces_fts(rowid, trace_id, query, result, agent)
     VALUES (new.rowid, new.trace_id, new.query, new.result, new.agent);
 END;
@@ -116,6 +152,19 @@ class TraceStore:
         self._conn.execute(_CREATE_STEPS)
         self._conn.execute(_CREATE_FTS)
         self._conn.execute(_FTS_SYNC_INSERT)
+        # Databases created before the delete/update triggers existed carry an
+        # index with entries for rows that may already be gone. Detect that
+        # case once — by the absence of the delete trigger — and rebuild, so a
+        # stale index does not outlive the fix.
+        needs_fts_rebuild = (
+            self._conn.execute(
+                "SELECT 1 FROM sqlite_master "
+                "WHERE type='trigger' AND name='traces_fts_ad'"
+            ).fetchone()
+            is None
+        )
+        self._conn.execute(_FTS_SYNC_DELETE)
+        self._conn.execute(_FTS_SYNC_UPDATE)
         # Migrate: add messages column if missing (pre-existing databases)
         try:
             self._conn.execute(
@@ -123,6 +172,8 @@ class TraceStore:
             )
         except sqlite3.OperationalError:
             pass  # Column already exists
+        if needs_fts_rebuild:
+            self._conn.execute("INSERT INTO traces_fts(traces_fts) VALUES('rebuild')")
         self._conn.commit()
 
     @_db_locked
@@ -136,42 +187,42 @@ class TraceStore:
         single writer — see ``server/app.py`` — rather than swallowing
         collisions here.
         """
-        self._conn.execute(
-            _INSERT_TRACE,
-            (
-                trace.trace_id,
-                trace.query,
-                trace.agent,
-                trace.model,
-                trace.engine,
-                trace.result,
-                trace.outcome,
-                trace.feedback,
-                trace.started_at,
-                trace.ended_at,
-                trace.total_tokens,
-                trace.total_latency_seconds,
-                json.dumps(trace.metadata),
-                json.dumps(trace.messages),
-            ),
-        )
-        for idx, step in enumerate(trace.steps):
+        with self._conn:
             self._conn.execute(
-                _INSERT_STEP,
+                _INSERT_TRACE,
                 (
                     trace.trace_id,
-                    idx,
-                    step.step_type.value
-                    if isinstance(step.step_type, StepType)
-                    else step.step_type,
-                    step.timestamp,
-                    step.duration_seconds,
-                    json.dumps(step.input),
-                    json.dumps(step.output),
-                    json.dumps(step.metadata),
+                    trace.query,
+                    trace.agent,
+                    trace.model,
+                    trace.engine,
+                    trace.result,
+                    trace.outcome,
+                    trace.feedback,
+                    trace.started_at,
+                    trace.ended_at,
+                    trace.total_tokens,
+                    trace.total_latency_seconds,
+                    json.dumps(trace.metadata, default=_json_default),
+                    json.dumps(trace.messages, default=_json_default),
                 ),
             )
-        self._conn.commit()
+            for idx, step in enumerate(trace.steps):
+                self._conn.execute(
+                    _INSERT_STEP,
+                    (
+                        trace.trace_id,
+                        idx,
+                        step.step_type.value
+                        if isinstance(step.step_type, StepType)
+                        else step.step_type,
+                        step.timestamp,
+                        step.duration_seconds,
+                        json.dumps(step.input, default=_json_default),
+                        json.dumps(step.output, default=_json_default),
+                        json.dumps(step.metadata, default=_json_default),
+                    ),
+                )
 
     @_db_locked
     def get(self, trace_id: str) -> Optional[Trace]:
