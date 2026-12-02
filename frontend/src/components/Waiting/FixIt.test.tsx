@@ -191,7 +191,7 @@ describe('Filed (hq 0024 J1, J4)', () => {
 
   it('keeps dismissed work orders reachable', () => {
     const rows = filedRows(w({ counts: { total: 0, fyi: 0, workorder_dismissed: 1 } }));
-    expect(rows).toEqual([{ key: 'dismissed', label: 'Work order marked read', count: 1, opens: 'workorder' }]);
+    expect(rows).toEqual([{ key: 'dismissed', label: 'Work order marked read', count: 1, opens: 'workorder_read' }]);
   });
 });
 

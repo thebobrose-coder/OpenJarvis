@@ -4,7 +4,9 @@ import { contextBlock } from './desks-api';
 import { useAppStore } from './store';
 import type { RowActions } from '../components/Waiting/WaitingListView';
 import {
+  ALL_REPORTS,
   POLL_MS,
+  READ_REPORTS,
   buildOrder,
   dismissOrder,
   dispatchRow,
@@ -38,7 +40,8 @@ interface WaitingState {
   /** The bell's dropdown, the full list; the Dashboard's "N more" opens it. */
   bellOpen: boolean;
   setBellOpen: (open: boolean) => void;
-  /** The work-order report drawer: one order's id, or '*' for every report. */
+  /** The work-order report drawer: one order's id, '*' for every report, or
+   * 'read' for the ones marked read. */
   reportOpen: string | null;
   setReportOpen: (id: string | null) => void;
   /** Each acted-on row's state, by `kind:id`, shared by the bell and the panel. */
@@ -318,7 +321,8 @@ export function useOpenWaitingItem(): { openItem: (item: WaitingItem) => void; o
   );
   const openFiled = useCallback(
     (row: FiledRow) => {
-      if (row.opens === 'workorder') setReportOpen('*');
+      if (row.opens === 'workorder') setReportOpen(ALL_REPORTS);
+      else if (row.opens === 'workorder_read') setReportOpen(READ_REPORTS);
       else if (row.href) navigate(row.href);
     },
     [setReportOpen, navigate],

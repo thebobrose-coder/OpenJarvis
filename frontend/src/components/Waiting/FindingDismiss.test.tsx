@@ -223,4 +223,14 @@ describe('The report drawer: findings, Mark read and Undo', () => {
     expect(drawer(report({ findings: null }), undefined, noop)).not.toContain('data-undo-dismiss');
     expect(drawer(marked)).not.toContain('data-undo-dismiss');
   });
+
+  it('the Filed row opens only the reports marked read, each with Undo', () => {
+    const marked = report({ id: 'wo-20260101-sample-read-order-d4e5f6', findings: null, dismissedAt: '2026-12-02T12:00:00Z' });
+    const html = renderToStaticMarkup(<ReportsView reports={[report({ findings: null }), marked]} open="read" now={NOW} onDismiss={noop} onUndo={noop} />);
+    expect((html.match(/data-report=/g) ?? []).length).toBe(1);
+    expect(html).toContain(`data-undo-dismiss="${marked.id}"`);
+    expect(html).not.toContain('>Mark read<');
+    const none = renderToStaticMarkup(<ReportsView reports={[report({ findings: null })]} open="read" now={NOW} onDismiss={noop} onUndo={noop} />);
+    expect(none).toContain('No reports marked read');
+  });
 });

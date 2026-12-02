@@ -469,9 +469,10 @@ export interface FiledRow {
   key: string;
   label: string;
   count: number;
-  /** A page to open, or the work-order reports drawer. */
+  /** A page to open, or the work-order reports drawer (`workorder_read`:
+   * only the reports marked read). */
   href?: string;
-  opens?: 'workorder';
+  opens?: 'workorder' | 'workorder_read';
   /** Listed under the row with their note, no action (the theme recs). */
   notes?: ThemeRec[];
 }
@@ -498,7 +499,7 @@ export function filedRows(w: Pick<Waiting, 'counts' | 'filed'> | null): FiledRow
   // Reports marked read are in no lane; they still open from here, with Undo
   // (0024 J4, 0034 A2).
   const dismissed = w.counts.workorder_dismissed ?? 0;
-  if (dismissed) rows.push({ key: 'dismissed', label: `Work order${dismissed === 1 ? '' : 's'} marked read`, count: dismissed, opens: 'workorder' });
+  if (dismissed) rows.push({ key: 'dismissed', label: `Work order${dismissed === 1 ? '' : 's'} marked read`, count: dismissed, opens: 'workorder_read' });
   return rows;
 }
 
@@ -633,6 +634,12 @@ export async function fixRec(id: string | number): Promise<void> {
 /** The work-order mark (hq 0034 A2 wording): it hides a report the operator
  * has read and dismisses no compliance finding. */
 export const MARK_READ_LABEL = 'Mark read';
+/** The reports drawer's two lists: every report of the last 7 days, or only
+ * the ones marked read (the Filed row; each has Undo). Any other value is one
+ * report's id. */
+export const ALL_REPORTS = '*';
+export const READ_REPORTS = 'read';
+export const isReportList = (open: string) => open === ALL_REPORTS || open === READ_REPORTS;
 export const MARK_READ_TITLE = 'Hides this report from For you. It does not dismiss any compliance finding.';
 
 /** Mark read (0024 J4, the route is still `dismiss`): the operator has read

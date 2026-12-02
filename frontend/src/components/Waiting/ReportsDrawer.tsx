@@ -6,7 +6,7 @@ import { useWaiting } from '../../lib/WaitingContext';
 import { useFindingDismiss } from '../../hooks/useFindingDismiss';
 import { fetchCommerceFeed, reportReason, type ComplianceFinding } from '../../lib/commerce-api';
 import { DismissedChip, FindingDismiss, SeverityChip, type FindingDismissProps } from '../Commerce/CompliancePanel';
-import { BUILD_LABEL, ago, fetchReport, fetchReports, rowStatusText, type MergeAction, type RowStatus, type WorkOrderReport } from '../../lib/waiting-api';
+import { ALL_REPORTS, BUILD_LABEL, READ_REPORTS, ago, isReportList, fetchReport, fetchReports, rowStatusText, type MergeAction, type RowStatus, type WorkOrderReport } from '../../lib/waiting-api';
 import { DismissControl } from './WaitingListView';
 
 const STATUS_TONE: Record<string, 'success' | 'error' | 'warning'> = {
@@ -328,7 +328,8 @@ export function ReportView({
   );
 }
 
-/** Pure: one report by id, or every report ('*'), newest first. */
+/** Pure: one report by id, every report ('*') or the ones marked read
+ * ('read', each with Undo), newest first. */
 export function ReportsView({
   reports,
   open,
@@ -351,8 +352,14 @@ export function ReportsView({
   onBuild?: (id: string) => void;
   findings?: ReportFindings;
 }) {
-  const shown = open === '*' ? reports : reports.filter((r) => r.id === open);
-  if (shown.length === 0) return <Quiet>{open === '*' ? 'No work-order reports in the last 7 days.' : 'That report is gone.'}</Quiet>;
+  const shown = open === ALL_REPORTS ? reports : open === READ_REPORTS ? reports.filter((r) => r.dismissedAt) : reports.filter((r) => r.id === open);
+  if (shown.length === 0) {
+    return (
+      <Quiet>
+        {open === ALL_REPORTS ? 'No work-order reports in the last 7 days.' : open === READ_REPORTS ? 'No reports marked read in the last 7 days.' : 'That report is gone.'}
+      </Quiet>
+    );
+  }
   return (
     <div className="flex flex-col gap-4">
       {shown.map((r) => (
@@ -380,7 +387,7 @@ export function ReportsDrawer() {
   useEffect(() => {
     if (!reportOpen) return;
     setError(null);
-    (reportOpen === '*' ? fetchReports() : fetchReport(reportOpen)).then(setReports, (e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+    (isReportList(reportOpen) ? fetchReports() : fetchReport(reportOpen)).then(setReports, (e: unknown) => setError(e instanceof Error ? e.message : String(e)));
   }, [reportOpen, reload]);
 
   useEffect(() => {
@@ -424,7 +431,7 @@ export function ReportsDrawer() {
     <Drawer open onClose={() => setReportOpen(null)} label="Work-order reports" width="narrow">
       <header className="flex items-center justify-between gap-2">
         <h2 className="text-ui-15 font-semibold" style={{ color: 'var(--color-text)' }}>
-          {reportOpen === '*' ? 'Work-order reports (7 days)' : 'Work-order report'}
+          {reportOpen === ALL_REPORTS ? 'Work-order reports (7 days)' : reportOpen === READ_REPORTS ? 'Reports marked read (7 days)' : 'Work-order report'}
         </h2>
         <button onClick={() => setReportOpen(null)} aria-label="Close" className="cursor-pointer" style={{ background: 'transparent', border: 'none', color: 'inherit' }}>
           <X size={16} />
