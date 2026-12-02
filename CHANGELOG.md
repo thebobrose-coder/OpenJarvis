@@ -1030,7 +1030,10 @@ work-order report without touching any finding.
   finding. The Filed row reads "Work orders marked read". The route and the
   file (`workorders/dismissed/<id>.json`) are unchanged.
 - **Undo.** A report marked read shows **Undo** in the reports drawer (from
-  Filed or a Commerce ledger row), with no confirm.
+  Filed or a Commerce ledger row), with no confirm. Filed's "Work orders
+  marked read" row opens only those reports; one whose mark was just undone
+  keeps its place there, reading "Back in Waiting on you", so a second click
+  cannot land on the next report's Undo.
   `DELETE /api/workorders/<id>/dismiss` removes that one mark and nothing
   else (404 when there is none); the report is back in Waiting on you.
 - Every route answers loopback only.

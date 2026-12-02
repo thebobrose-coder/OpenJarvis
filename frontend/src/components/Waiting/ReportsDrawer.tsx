@@ -33,7 +33,13 @@ export interface ReportDismiss {
   status?: RowStatus;
   onDismiss: (id: string, note: string) => void;
   onUndo?: (id: string) => void;
+  /** Its mark was just undone in the marked-read list: the report stays where
+   * it was, with a line in the Undo button's place, so a second click cannot
+   * land on the next report's Undo. */
+  undone?: boolean;
 }
+
+export const UNDONE_NOTE = 'Back in Waiting on you';
 
 /** Dismiss on the findings a finding order names (hq 0034 A2). `open` is the
  * latest `open_findings`, null until it is read. */
@@ -289,11 +295,16 @@ export function ReportView({
             </SmallButton>
           </span>
         )}
+        {!report.dismissedAt && dismiss?.undone && (
+          <span className="text-ui-11" data-undone={report.id} style={{ color: 'var(--color-text-secondary)' }}>
+            {UNDONE_NOTE}
+          </span>
+        )}
       </div>
       {report.dismissNote && (
         <span className="italic text-ui-11-5">“{report.dismissNote}”</span>
       )}
-      {dismiss && !report.dismissedAt && dismiss.status?.kind !== 'dismissed' && (
+      {dismiss && !report.dismissedAt && !dismiss.undone && dismiss.status?.kind !== 'dismissed' && (
         <DismissControl id={report.id} busy={dismiss.status?.kind === 'busy'} onDismiss={(note) => dismiss.onDismiss(report.id, note)} />
       )}
       {dismiss?.status && dismiss.status.kind !== 'busy' && (
@@ -340,6 +351,7 @@ export function ReportsView({
   onMerge,
   onBuild,
   findings,
+  undone = [],
 }: {
   reports: WorkOrderReport[];
   open: string;
@@ -351,8 +363,11 @@ export function ReportsView({
   onMerge?: (id: string, action: MergeAction) => void;
   onBuild?: (id: string) => void;
   findings?: ReportFindings;
+  /** Reports whose mark was undone while the marked-read list is open: kept
+   * in the list, in place, until the drawer closes. */
+  undone?: string[];
 }) {
-  const shown = open === ALL_REPORTS ? reports : open === READ_REPORTS ? reports.filter((r) => r.dismissedAt) : reports.filter((r) => r.id === open);
+  const shown = open === ALL_REPORTS ? reports : open === READ_REPORTS ? reports.filter((r) => r.dismissedAt || undone.includes(r.id)) : reports.filter((r) => r.id === open);
   if (shown.length === 0) {
     return (
       <Quiet>
@@ -367,7 +382,7 @@ export function ReportsView({
           key={r.id}
           report={r}
           now={now}
-          dismiss={onDismiss ? { status: status[`workorder:${r.id}`], onDismiss, onUndo } : undefined}
+          dismiss={onDismiss ? { status: status[`workorder:${r.id}`], onDismiss, onUndo, undone: open === READ_REPORTS && undone.includes(r.id) } : undefined}
           findings={findings}
           review={onMerge ? { status: status[`review:${r.id}`], onMerge } : undefined}
           build={onBuild ? { status: status[`build:${r.id}`], onBuild } : undefined}
@@ -390,15 +405,23 @@ export function ReportsDrawer() {
     (isReportList(reportOpen) ? fetchReports() : fetchReport(reportOpen)).then(setReports, (e: unknown) => setError(e instanceof Error ? e.message : String(e)));
   }, [reportOpen, reload]);
 
+  // Marks undone since the drawer opened: those reports keep their place in
+  // the marked-read list.
+  const [undone, setUndone] = useState<string[]>([]);
   useEffect(() => {
     if (reportOpen) setReports(null);
+    setUndone([]);
   }, [reportOpen]);
 
   const onDismiss = (id: string, note: string) => {
     void dismiss({ kind: 'workorder', id }, note).then((ok) => ok && setReload((n) => n + 1));
   };
   const onUndo = (id: string) => {
-    void undismiss(id).then((ok) => ok && setReload((n) => n + 1));
+    void undismiss(id).then((ok) => {
+      if (!ok) return;
+      setUndone((ids) => (ids.includes(id) ? ids : [...ids, id]));
+      setReload((n) => n + 1);
+    });
   };
 
   // A finding order's report (hq 0034 A2): the dismissed file and the latest
@@ -437,7 +460,7 @@ export function ReportsDrawer() {
           <X size={16} />
         </button>
       </header>
-      {reports ? <ReportsView reports={reports} open={reportOpen} now={Date.now()} status={rowStatus} onDismiss={onDismiss} onUndo={onUndo} onMerge={onMerge} onBuild={onBuild} findings={{ ...findingDismiss, open: openFindings }} /> : <Quiet>{error ?? 'Loading…'}</Quiet>}
+      {reports ? <ReportsView reports={reports} open={reportOpen} now={Date.now()} status={rowStatus} onDismiss={onDismiss} onUndo={onUndo} undone={undone} onMerge={onMerge} onBuild={onBuild} findings={{ ...findingDismiss, open: openFindings }} /> : <Quiet>{error ?? 'Loading…'}</Quiet>}
     </Drawer>
   );
 }

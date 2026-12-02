@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WaitingListView, type RowActions } from './WaitingListView';
-import { FINDINGS_NOTE, ReportsView, type ReportFindings } from './ReportsDrawer';
+import { FINDINGS_NOTE, ReportsView, UNDONE_NOTE, type ReportFindings } from './ReportsDrawer';
 import { CompliancePanel, DISMISS_FINDING_LABEL, FindingDismiss, type FindingDismissProps } from '../Commerce/CompliancePanel';
 import {
   DISMISSED_PENDING,
@@ -232,5 +232,24 @@ describe('The report drawer: findings, Mark read and Undo', () => {
     expect(html).not.toContain('>Mark read<');
     const none = renderToStaticMarkup(<ReportsView reports={[report({ findings: null })]} open="read" now={NOW} onDismiss={noop} onUndo={noop} />);
     expect(none).toContain('No reports marked read');
+  });
+
+  it('a report whose mark was just undone keeps its place, with a line where Undo was', () => {
+    const first = report({ id: 'wo-20260101-sample-first-order-a1a1a1', findings: null });
+    const second = report({ id: 'wo-20260101-sample-second-order-b2b2b2', findings: null, dismissedAt: '2026-12-02T12:00:00Z' });
+    const html = renderToStaticMarkup(
+      <ReportsView reports={[first, second]} open="read" now={NOW} onDismiss={noop} onUndo={noop} undone={[first.id]} />,
+    );
+    // Both are listed, in order; the undone one has no button to hit by mistake.
+    expect(html.indexOf(`data-report="${first.id}"`)).toBeLessThan(html.indexOf(`data-report="${second.id}"`));
+    expect(html).toContain(`data-undone="${first.id}"`);
+    expect(html).toContain(UNDONE_NOTE);
+    expect(html).not.toContain(`data-undo-dismiss="${first.id}"`);
+    expect(html).not.toContain(`data-dismiss="${first.id}"`);
+    expect(html).toContain(`data-undo-dismiss="${second.id}"`);
+    // Outside the marked-read list the report reads as any other.
+    const all = renderToStaticMarkup(<ReportsView reports={[first]} open="*" now={NOW} onDismiss={noop} onUndo={noop} undone={[first.id]} />);
+    expect(all).not.toContain('data-undone');
+    expect(all).toContain(`data-dismiss="${first.id}"`);
   });
 });
