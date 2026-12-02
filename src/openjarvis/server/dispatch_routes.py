@@ -22,6 +22,11 @@ edit order, only for a repo in ``EDIT_REPOS`` and only with ``edit_scope`` on.
 finished read-only report, whose summary travels in the order's ``context``.
 An edit order only ever lands on a review branch: the operator's Merge is a
 separate click (``waiting_routes``).
+
+v1.36.3 (hq 0034 D-A): a dispatched run is confined to its repo, so an order
+names the data it needs in ``dataRefs`` and the dispatcher copies those files
+into the run. The names come from the dispatcher's own allowlist, read at each
+request, and are picked by the rule Hermes uses (``data_refs_for``).
 """
 
 from __future__ import annotations
@@ -32,7 +37,7 @@ import re
 import secrets
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Collection, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
@@ -57,6 +62,9 @@ QUEUE_STATES = ("pending", "running", "done")
 EDIT_REPOS = ("foundry",)
 FOUND_HEADING = "The investigation found (report {id}):"
 SUMMARY_MAX = 6000
+# ``dataRefs`` in work-order.schema.json: 1 to 8 distinct names of this form.
+REF_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+DATA_REFS_MAX = 8
 
 ACCEPTANCE = {
     ("rec", "read-only"): "Report names each affected page or template with a"
@@ -171,6 +179,72 @@ def daily_cap(root: Path) -> int:
         if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0
         else DAILY_CAP
     )
+
+
+def allowed_refs(root: Path) -> frozenset[str]:
+    """The names an order may carry: the keys of ``dataRefs`` in the
+    dispatcher's config, read at each request and never copied here (the
+    allowlist is the operator's, hq 0034 D-C). Empty when the file is missing,
+    unreadable or has no ``dataRefs``; only the keys are read, never the
+    paths they map to."""
+    try:
+        doc = json.loads(_dispatch_config(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return frozenset()
+    refs = doc.get("dataRefs") if isinstance(doc, dict) else None
+    if not isinstance(refs, dict):
+        return frozenset()
+    return frozenset(k for k in refs if isinstance(k, str) and REF_NAME.fullmatch(k))
+
+
+def data_refs_for(
+    category: Any, target_type: Any, store: Any, allowed: Collection[str]
+) -> list[str]:
+    """The ``dataRefs`` for one rec, in a fixed order, each name once.
+
+    This is Hermes's rule, ``data_refs_for`` in its
+    ``cron-scripts/investigations.py`` (hq 0034 D3.1): keep the two the same.
+    compliance -> foundry-bundle; content, or a page or site target ->
+    foundry-snapshot; seo and product copy (``seo*``, merchandising, a product
+    target) -> the store's ``seo-copy-<store>``. Hermes keeps its own list of
+    stores with a seo-copy file; here every name is kept only when the
+    dispatcher's config lists it, since the dispatcher rejects an order with
+    a name it doesn't know."""
+    category, refs = str(category or ""), []
+    if category == "compliance":
+        refs.append("foundry-bundle")
+    if category == "content" or target_type in ("page", "site"):
+        refs.append("foundry-snapshot")
+    if (
+        category.startswith("seo")
+        or category == "merchandising"
+        or target_type == "product"
+    ):
+        refs.append(f"seo-copy-{store}")
+    return [r for r in refs if r in allowed]
+
+
+def rec_data_refs(rec: Any, store: Any, allowed: Collection[str]) -> list[str]:
+    """``data_refs_for`` from a rec record as the ledger serves it."""
+    if not isinstance(rec, dict):
+        return []
+    detail = rec.get("detail") if isinstance(rec.get("detail"), dict) else {}
+    target = detail.get("target") if isinstance(detail.get("target"), dict) else {}
+    return data_refs_for(
+        rec.get("category") or detail.get("category"),
+        target.get("type"),
+        store,
+        allowed,
+    )
+
+
+def with_data_refs(order: dict[str, Any], refs: list[str]) -> dict[str, Any]:
+    """Set ``dataRefs`` when there is a name to carry: the field is absent,
+    never an empty list (the schema's ``minItems`` is 1)."""
+    names = list(dict.fromkeys(refs))[:DATA_REFS_MAX]
+    if names:
+        order["dataRefs"] = names
+    return order
 
 
 def cap_reached(root: Path, now: datetime) -> bool:
@@ -288,8 +362,10 @@ def build_order(
     edit_allowed: bool,
     now: datetime,
     mode: str | None = None,
+    allowed: Collection[str] = (),
 ) -> dict[str, Any]:
-    """The order for one ``delegate`` row with a work-order target."""
+    """The order for one ``delegate`` row with a work-order target.
+    ``allowed`` is the dispatcher's ``dataRefs`` allowlist (``allowed_refs``)."""
     kind = row["kind"]
     delegate = row.get("delegate") or {}
     repo = delegate.get("repo")
@@ -298,6 +374,7 @@ def build_order(
     scope = order_scope(delegate, mode, edit_allowed)
     store = row.get("scope") or "the store"
     title = _clip(row.get("title"), 300)
+    refs: list[str] = []
 
     if kind == "rec":
         detail = (rec or {}).get("detail") or {}
@@ -322,6 +399,7 @@ def build_order(
         parts.append(f"Action: {action or '(none given)'}")
         if rationale:
             parts.append(f"Rationale: {rationale}")
+        refs = rec_data_refs(rec, row.get("scope"), allowed)
     elif kind == "patch_class":
         cls = str(row.get("id", "")).split(":", 1)[-1]
         parts = [
@@ -337,6 +415,9 @@ def build_order(
         # Foundry run gets the rule in one line (v1.23.6, P2).
         if repo == "foundry" and scope == "read-only":
             parts[-1] = SEO_RULE_GOAL
+            # The run compares held patches with Foundry's copy for the
+            # store. Not in Hermes's rule: Hermes writes no such order.
+            refs = [r for r in [f"seo-copy-{row.get('scope')}"] if r in allowed]
     else:
         raise HTTPException(status_code=400, detail=f"Kind {kind} can't be dispatched")
 
@@ -354,7 +435,7 @@ def build_order(
         room = CONTEXT_MAX - len("\n".join(lines))
         lines += pages_block((rec or {}).get("audit_pages"), room)
     context = "\n".join(lines)
-    return {
+    order = {
         "id": new_id(goal, now),
         "createdAt": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "issuedBy": "operator",
@@ -366,6 +447,7 @@ def build_order(
         "acceptance": [ACCEPTANCE[(kind, scope)]],
         "context": _clip(context, CONTEXT_MAX),
     }
+    return with_data_refs(order, refs)
 
 
 def order_scope(delegate: dict[str, Any], mode: str | None, edit_allowed: bool) -> str:
@@ -419,13 +501,30 @@ def buildable(root: Path, order_id: str) -> tuple[dict[str, Any], dict[str, Any]
     return order, report
 
 
+def carried_refs(
+    order: dict[str, Any], rec: dict[str, Any] | None, allowed: Collection[str]
+) -> list[str]:
+    """The ``dataRefs`` a Build it order takes from its investigation: that
+    order's own names, less any the dispatcher's config no longer lists. An
+    investigation written before v1.36.3 has none: the names are worked out
+    from the rec by ``data_refs_for`` while the ledger still serves it, and
+    there are none once it doesn't."""
+    own = order.get("dataRefs")
+    if isinstance(own, list) and own:
+        return [r for r in own if isinstance(r, str) and r in allowed]
+    return rec_data_refs(rec, (rec or {}).get("store"), allowed)
+
+
 def build_edit_order(
-    order: dict[str, Any], report: dict[str, Any], now: datetime
+    order: dict[str, Any],
+    report: dict[str, Any],
+    now: datetime,
+    refs: list[str] | None = None,
 ) -> dict[str, Any]:
     """The edit order for a rec whose investigation is done (hq 0034 D2): the
     same row and repo, with the report's summary in ``context`` under the
     contract's heading. The summary is kept first; the first order's context
-    takes what room is left."""
+    takes what room is left. ``refs`` is ``carried_refs`` for that order."""
     claude = report.get("claude") if isinstance(report.get("claude"), dict) else {}
     summary = _clip(claude.get("summary"), SUMMARY_MAX)
     if not summary:
@@ -439,7 +538,7 @@ def build_edit_order(
         " nothing no longer applies.\n" + str(order.get("goal") or ""),
         GOAL_MAX,
     )
-    return {
+    edit = {
         "id": new_id(goal, now),
         "createdAt": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "issuedBy": "operator",
@@ -451,6 +550,7 @@ def build_edit_order(
         "acceptance": [ACCEPTANCE[("rec", "edit")]],
         "context": f"{before}\n\n{found}" if before else found,
     }
+    return with_data_refs(edit, refs or [])
 
 
 def write_order(root: Path, order: dict[str, Any]) -> Path:
@@ -497,7 +597,9 @@ async def _served_row(kind: str, row_id: str) -> dict[str, Any]:
     )
 
 
-async def _rec_record(rec_id: str) -> dict[str, Any] | None:
+async def _rec_record(
+    rec_id: str, lists: tuple[str, ...] = ("open",)
+) -> dict[str, Any] | None:
     from openjarvis.server.commerce_routes import get_feed
 
     try:
@@ -505,7 +607,12 @@ async def _rec_record(rec_id: str) -> dict[str, Any] | None:
     except HTTPException:
         return None
     return next(
-        (r for r in feed.get("open") or [] if r.get("id") == rec_id),
+        (
+            r
+            for name in lists
+            for r in feed.get(name) or []
+            if isinstance(r, dict) and r.get("id") == rec_id
+        ),
         None,
     )
 
@@ -539,7 +646,12 @@ async def post_dispatch(body: DispatchBody, request: Request):
     now = datetime.now(timezone.utc)
     rec = await _rec_record(str(row["id"])) if row["kind"] == "rec" else None
     order = build_order(
-        row, rec, edit_allowed=edit_scope_allowed(), now=now, mode=body.mode
+        row,
+        rec,
+        edit_allowed=edit_scope_allowed(),
+        now=now,
+        mode=body.mode,
+        allowed=allowed_refs(root),
     )
     waits = cap_reached(root, now)
     path = write_order(root, order)
@@ -565,6 +677,7 @@ async def post_dispatch(body: DispatchBody, request: Request):
         "path": f"workorders/pending/{path.name}",
         "scope": order["scope"],
         "repo": order["repo"],
+        "data_refs": order.get("dataRefs"),
         "waits_for_tomorrow": waits,
         "decided": decided,
         "decide_error": decide_error,
@@ -572,7 +685,7 @@ async def post_dispatch(body: DispatchBody, request: Request):
 
 
 @dispatch_router.post("/dispatch/build")
-def post_build(body: BuildBody, request: Request):
+async def post_build(body: BuildBody, request: Request):
     """Build it (hq 0034 D2): an edit order from a rec's finished read-only
     report. Behind ``[dispatch] edit_scope``; decides nothing (the rec was
     accepted when its investigation was dispatched)."""
@@ -594,7 +707,14 @@ def post_build(body: BuildBody, request: Request):
     if dup:
         raise HTTPException(status_code=409, detail=f"Already dispatched as {dup}")
     now = datetime.now(timezone.utc)
-    order = build_edit_order(first, report, now)
+    allowed = allowed_refs(root)
+    rec = None
+    if allowed and not first.get("dataRefs"):
+        # An accepted rec stays in the ledger's ``recent_decided`` until it
+        # closes; the investigation's Dispatch accepted it.
+        rec_id = str(first["planRef"]).split(":", 2)[-1]
+        rec = await _rec_record(rec_id, ("open", "recent_decided"))
+    order = build_edit_order(first, report, now, carried_refs(first, rec, allowed))
     waits = cap_reached(root, now)
     path = write_order(root, order)
     return {
@@ -602,6 +722,7 @@ def post_build(body: BuildBody, request: Request):
         "path": f"workorders/pending/{path.name}",
         "scope": order["scope"],
         "repo": order["repo"],
+        "data_refs": order.get("dataRefs"),
         "waits_for_tomorrow": waits,
         "decided": None,
         "decide_error": None,

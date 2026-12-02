@@ -28,7 +28,15 @@
     },
     "scope": {
       "enum": ["read-only", "edit"],
-      "description": "read-only: investigate and report, no changes. edit: changes are made on a new branch in a separate worktree and left for human review. Nothing is ever pushed, merged, or deployed by a work order."
+      "description": "read-only: investigate and report, no changes. edit: changes are made on a new branch in a separate worktree and left for human review; only repos in the dispatcher's editRepos (hq 0034: foundry). A work order never pushes, merges or deploys; the operator's Merge click has the dispatcher merge the branch into main locally (hq 0034 D2). A Hermes edit order must have planRef approvals:rec:<id> (an accepted rec, hq 0027)."
+    },
+    "dataRefs": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" },
+      "description": "hq 0034 D1: names from the dispatcher's dataRefs allowlist (dispatch.config.json). Each named _data file is copied into the run's working tree under .wo-data/ when the order starts. Never a path."
     },
     "priority": { "enum": ["low", "normal", "high"] },
     "goal": { "type": "string", "minLength": 10, "maxLength": 4000 },

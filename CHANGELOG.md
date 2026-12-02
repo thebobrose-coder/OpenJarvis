@@ -1038,6 +1038,29 @@ work-order report without touching any finding.
   else (404 when there is none); the report is back in Waiting on you.
 - Every route answers loopback only.
 
+**Dispatch and Build it name the data a run needs** (hq 0034 D-A, contract
+v1.36.3 §10.8). A dispatched run is confined to its repo and reads workspace
+data only through an order's `dataRefs`, which the dispatcher copies into the
+run. Hermes named them on its own orders; the app never did, so an order from
+the Dispatch button ran with no data and came back blocked.
+
+- **The names.** A rec's order takes them from its category, its target's type
+  and the row's store, in this order, each once: `compliance` gives
+  `foundry-bundle`; `content`, or a `page` or `site` target, gives
+  `foundry-snapshot`; a category starting `seo`, or `merchandising`, or a
+  `product` target, gives `seo-copy-<store>`. This is Hermes's rule
+  (`data_refs_for` in its investigations step); the two are kept the same. A
+  Foundry read-only order for held catalog-fix patches takes `seo-copy-<store>`.
+- **The allowlist.** A name is written only when it is a key of `dataRefs` in
+  the dispatcher's config, read at each request and never copied into the app.
+  With no config, no `dataRefs` in it, or no name that applies, the order has
+  no `dataRefs` field (never an empty list) and is what it was before.
+- **Build it.** The edit order carries its investigation's names, less any the
+  config no longer lists. For an investigation written before this change the
+  names are worked out from the rec while the ledger still serves it.
+- `POST /api/dispatch` and `/api/dispatch/build` answer with `data_refs` (the
+  list, or null). The schema fixture is refreshed from hq's copy.
+
 ### Changed
 
 **Upstream sync, 2026-11-30** (hq 0013; upstream `ac4feda0`, 198 commits since

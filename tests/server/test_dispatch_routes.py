@@ -20,6 +20,9 @@ from openjarvis.server import commerce_routes as cr
 from openjarvis.server import dispatch_routes as dr
 from openjarvis.server import waiting_routes as wr
 
+# The fixture is a copy of hq's ``contracts/work-order.schema.json`` in the
+# private workspace (with ``dataRefs``, hq 0034 D1), its ``$id`` shortened.
+# Refresh it from there when hq's schema changes; never edit it here.
 SCHEMA = json.loads(
     (Path(__file__).parents[1] / "fixtures" / "work-order.schema.json").read_text(
         encoding="utf-8"
@@ -486,3 +489,283 @@ def test_the_id_matches_hermes_form():
     oid = dr.new_id("Fix the Sample page, now!", now)
     assert oid.startswith("wo-20260102-fix-the-sample-page-now-")
     assert len(oid.rsplit("-", 1)[1]) == 6
+
+
+# --- dataRefs (hq 0034 D-A, contract v1.36.3) ---
+
+ALLOWED = ("foundry-snapshot", "foundry-bundle", "seo-copy-store-a")
+
+
+def _config(tmp_path: Path, monkeypatch, names=ALLOWED, **over):
+    """A dispatcher config whose ``dataRefs`` lists ``names``."""
+    config = tmp_path / "dispatch.config.json"
+    doc = {"dailyCap": 5, "dataRefs": {n: f"sample/{n}.json" for n in names}, **over}
+    config.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(dr, "_dispatch_config", lambda _root: config)
+    return config
+
+
+@pytest.mark.parametrize(
+    "category, target_type, expected",
+    [
+        ("compliance", None, ["foundry-bundle"]),
+        ("content", None, ["foundry-snapshot"]),
+        ("ads", "page", ["foundry-snapshot"]),
+        ("ads", "site", ["foundry-snapshot"]),
+        ("seo_meta", None, ["seo-copy-store-a"]),
+        ("merchandising", None, ["seo-copy-store-a"]),
+        ("ads", "product", ["seo-copy-store-a"]),
+        # Two names, in the rule's order.
+        ("seo_technical", "page", ["foundry-snapshot", "seo-copy-store-a"]),
+        ("compliance", "page", ["foundry-bundle", "foundry-snapshot"]),
+        # No match.
+        ("ads", "campaign", []),
+        (None, None, []),
+    ],
+)
+def test_the_rule_names_data_by_category_and_target(category, target_type, expected):
+    assert dr.data_refs_for(category, target_type, "store-a", ALLOWED) == expected
+
+
+def test_a_name_the_config_does_not_list_is_never_written():
+    assert dr.data_refs_for("seo_technical", "page", "store-b", ALLOWED) == [
+        "foundry-snapshot"
+    ]
+    assert dr.data_refs_for("seo_meta", "product", "store-b", ALLOWED) == []
+    assert dr.data_refs_for("compliance", "page", "store-a", ()) == []
+
+
+def test_the_allowlist_is_the_configs_keys_and_tolerates_bad_shapes(
+    tmp_path, monkeypatch
+):
+    config = _config(tmp_path, monkeypatch, names=ALLOWED + ("Not A Name", "x" * 65))
+    assert dr.allowed_refs(tmp_path) == frozenset(ALLOWED)
+    for bad in ("not json", "[]", "{}", '{"dataRefs": ["foundry-snapshot"]}'):
+        config.write_text(bad)
+        assert dr.allowed_refs(tmp_path) == frozenset()
+    config.unlink()
+    assert dr.allowed_refs(tmp_path) == frozenset()
+
+
+def _dispatch_rec(queue, monkeypatch, category, target_type, row=REC):
+    rec = {
+        **LEDGER["open"][0],
+        "id": row["id"],
+        "category": category,
+        "detail": {
+            **LEDGER["open"][0]["detail"],
+            "target": {"type": target_type, "ref": "sample"},
+        },
+    }
+
+    async def feed(_name):
+        return {"open": [rec]}
+
+    monkeypatch.setattr(cr, "get_feed", feed)
+    queue["items"] = [row]
+    r = _client().post("/api/dispatch", json=row)
+    assert r.status_code == 200, r.text
+    order = json.loads(_pending(queue["root"])[0].read_text(encoding="utf-8"))
+    jsonschema.validate(order, SCHEMA)
+    return order, r.json()
+
+
+def test_a_dispatched_rec_carries_its_data_refs(queue, tmp_path, monkeypatch):
+    _config(tmp_path, monkeypatch)
+    order, body = _dispatch_rec(queue, monkeypatch, "seo_technical", "page")
+    assert order["dataRefs"] == ["foundry-snapshot", "seo-copy-store-a"]
+    assert body["data_refs"] == order["dataRefs"]
+
+
+def test_a_store_without_a_seo_copy_name_still_gets_a_valid_order(
+    queue, tmp_path, monkeypatch
+):
+    _config(tmp_path, monkeypatch)
+    row = {**REC, "scope": "store-b"}
+    order, _ = _dispatch_rec(queue, monkeypatch, "seo_technical", "page", row)
+    assert order["dataRefs"] == ["foundry-snapshot"]
+    for f in _pending(queue["root"]):
+        f.unlink()
+    # Nothing left to name: the field is absent, never an empty list.
+    order, body = _dispatch_rec(queue, monkeypatch, "seo_meta", "product", row)
+    assert "dataRefs" not in order and body["data_refs"] is None
+
+
+def test_a_rec_that_matches_no_branch_has_no_field(queue, tmp_path, monkeypatch):
+    _config(tmp_path, monkeypatch)
+    order, _ = _dispatch_rec(queue, monkeypatch, "ads", "campaign")
+    assert "dataRefs" not in order
+
+
+def test_with_no_config_the_order_is_what_it_was(queue, monkeypatch):
+    """The file written with no dispatcher config, byte for byte: the keys in
+    their order, the two-space indent and the closing newline."""
+    monkeypatch.setattr(dr, "new_id", lambda _goal, _now: "wo-20260101-sample-cccccc")
+    r = _client().post("/api/dispatch", json=REC)
+    assert r.status_code == 200, r.text
+    (path,) = _pending(queue["root"])
+    order = json.loads(path.read_text(encoding="utf-8"))
+    expected = {
+        "id": "wo-20260101-sample-cccccc",
+        "createdAt": order["createdAt"],
+        "issuedBy": "operator",
+        "planRef": "approvals:rec:abc123abc123",
+        "repo": "foundry",
+        "scope": "read-only",
+        "priority": "normal",
+        "goal": "\n".join(
+            [
+                "Investigate this store recommendation for store-a and report;"
+                " change nothing.",
+                "Title: Rewrite the sample collection page intro",
+                "Category: content",
+                'Target: {"type": "page", "ref": "/collections/sample"}',
+                "The recommendation, as written by the ecom-seo model:",
+                "Action: Rewrite the intro in the sample voice.",
+                "Rationale: The intro repeats the title.",
+            ]
+        ),
+        "acceptance": [dr.ACCEPTANCE[("rec", "read-only")]],
+        "context": "\n".join(
+            [
+                "source_feed: ecom_recommendations",
+                "scope: store-a",
+                "row: approvals:rec:abc123abc123",
+                "page: /commerce focus: abc123abc123",
+            ]
+        ),
+    }
+    # Text mode: the file takes the platform's line ending, as it always has.
+    assert path.read_text(encoding="utf-8") == json.dumps(expected, indent=2) + "\n"
+
+
+def test_a_config_without_data_refs_adds_no_field(queue, tmp_path, monkeypatch):
+    config = _config(tmp_path, monkeypatch)
+    config.write_text(json.dumps({"dailyCap": 5}))
+    order, body = _dispatch_rec(queue, monkeypatch, "seo_technical", "page")
+    assert "dataRefs" not in order and body["data_refs"] is None
+
+
+def test_a_foundry_patch_order_carries_the_stores_seo_copy(
+    queue, tmp_path, monkeypatch
+):
+    _config(tmp_path, monkeypatch)
+    r = _client().post("/api/dispatch", json=PATCH_CLASS)
+    assert r.status_code == 200, r.text
+    order = json.loads(_pending(queue["root"])[0].read_text(encoding="utf-8"))
+    jsonschema.validate(order, SCHEMA)
+    assert order["dataRefs"] == ["seo-copy-store-a"]
+    # A Hermes-repo patch order (the validator's side) names none.
+    for f in _pending(queue["root"]):
+        f.unlink()
+    row = {
+        **PATCH_CLASS,
+        "id": "store-a:4",
+        "delegate": {"target": "workorder", "repo": "hermes", "scope": "read-only"},
+    }
+    queue["items"] = [row]
+    assert _client().post("/api/dispatch", json=row).status_code == 200
+    order = json.loads(_pending(queue["root"])[0].read_text(encoding="utf-8"))
+    jsonschema.validate(order, SCHEMA)
+    assert "dataRefs" not in order
+
+
+def test_a_patch_order_for_a_store_without_seo_copy_has_no_field(
+    queue, tmp_path, monkeypatch
+):
+    _config(tmp_path, monkeypatch, names=("foundry-snapshot",))
+    assert _client().post("/api/dispatch", json=PATCH_CLASS).status_code == 200
+    order = json.loads(_pending(queue["root"])[0].read_text(encoding="utf-8"))
+    jsonschema.validate(order, SCHEMA)
+    assert "dataRefs" not in order
+
+
+# --- Build it carries the investigation's names ---
+
+WO = "wo-20260101-investigate-sample-aaaaaa"
+INVESTIGATION = {
+    "id": WO,
+    "createdAt": "2026-01-01T00:00:00Z",
+    "issuedBy": "operator",
+    "planRef": "approvals:rec:abc123abc123",
+    "repo": "foundry",
+    "scope": "read-only",
+    "priority": "normal",
+    "goal": "Investigate the sample page and report; change nothing.\nTitle: x",
+    "acceptance": ["Report names each affected page"],
+    "context": "row: approvals:rec:abc123abc123",
+}
+
+
+def _build(queue, **order_over):
+    root = queue["root"]
+    order = {**INVESTIGATION, **order_over}
+    report = {
+        "id": WO,
+        "status": "done",
+        "claude": {"status": "done", "summary": "The sample intro repeats the title."},
+    }
+    (root / "done" / f"{WO}.json").write_text(json.dumps(order), "utf-8")
+    (root / "done" / f"{WO}.report.json").write_text(json.dumps(report), "utf-8")
+    queue["edit"] = True
+    r = _client().post("/api/dispatch/build", json={"report_id": WO})
+    assert r.status_code == 200, r.text
+    (path,) = _pending(root)
+    edit = json.loads(path.read_text(encoding="utf-8"))
+    jsonschema.validate(edit, SCHEMA)
+    assert edit["scope"] == "edit"
+    return edit, r.json()
+
+
+def test_build_it_carries_the_investigations_names(queue, tmp_path, monkeypatch):
+    _config(tmp_path, monkeypatch)
+    edit, body = _build(queue, dataRefs=["foundry-snapshot", "seo-copy-store-a"])
+    assert edit["dataRefs"] == ["foundry-snapshot", "seo-copy-store-a"]
+    assert body["data_refs"] == edit["dataRefs"]
+
+
+def test_build_it_drops_a_name_the_config_no_longer_lists(queue, tmp_path, monkeypatch):
+    _config(tmp_path, monkeypatch, names=("seo-copy-store-a",))
+    edit, _ = _build(queue, dataRefs=["foundry-snapshot", "seo-copy-store-a"])
+    assert edit["dataRefs"] == ["seo-copy-store-a"]
+
+
+def test_build_it_with_every_name_gone_or_no_config_has_no_field(
+    queue, tmp_path, monkeypatch
+):
+    edit, body = _build(queue, dataRefs=["foundry-snapshot"])  # no config
+    assert "dataRefs" not in edit and body["data_refs"] is None
+    for f in _pending(queue["root"]):
+        f.unlink()
+    _config(tmp_path, monkeypatch, names=("foundry-bundle",))
+    edit, _ = _build(queue, dataRefs=["foundry-snapshot"])
+    assert "dataRefs" not in edit
+
+
+def test_build_it_on_an_older_investigation_works_the_names_out_from_the_rec(
+    queue, tmp_path, monkeypatch
+):
+    """An investigation written before v1.36.3 names no data. The rec it was
+    for is accepted by then, so it is read from the ledger's decided list."""
+    _config(tmp_path, monkeypatch)
+    rec = {**LEDGER["open"][0], "store": "store-a", "category": "seo_technical"}
+
+    async def feed(_name):
+        return {"open": [], "recent_decided": [rec]}
+
+    monkeypatch.setattr(cr, "get_feed", feed)
+    edit, _ = _build(queue)
+    assert edit["dataRefs"] == ["foundry-snapshot", "seo-copy-store-a"]
+
+
+def test_build_it_on_an_older_investigation_sends_none_once_the_rec_is_gone(
+    queue, tmp_path, monkeypatch
+):
+    _config(tmp_path, monkeypatch)
+
+    async def feed(_name):
+        return {"open": [], "recent_decided": []}
+
+    monkeypatch.setattr(cr, "get_feed", feed)
+    edit, _ = _build(queue)
+    assert "dataRefs" not in edit

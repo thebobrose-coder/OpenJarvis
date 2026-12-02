@@ -563,6 +563,8 @@ export interface DispatchResult {
   path: string;
   scope: string;
   repo: string;
+  /** v1.36.3: the order's `dataRefs`; null when it carries none. */
+  data_refs?: string[] | null;
   waits_for_tomorrow: boolean;
   decided: boolean | null;
   decide_error: string | null;
