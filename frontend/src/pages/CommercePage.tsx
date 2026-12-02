@@ -5,6 +5,7 @@ import { CommerceView, tabFromLocation, type CommerceTab } from '../components/C
 import { ALL_STORES } from '../components/Commerce/format';
 import { useCatalogFixes } from '../hooks/useCatalogFixes';
 import { LEDGER_POLL_MS, useCommerceData } from '../hooks/useCommerceData';
+import { useFindingDismiss } from '../hooks/useFindingDismiss';
 import type { AdsHold, ComplianceFinding, DailyStore, LedgerItem } from '../lib/commerce-api';
 import type { Spark } from '../lib/content-api';
 import { fetchContentFeed } from '../lib/content-api';
@@ -62,6 +63,7 @@ export function precheckContext(
 export function CommercePage() {
   const { feeds, pending, refreshStatus, refresh, decide, notice, clearNotice } = useCommerceData();
   const fixes = useCatalogFixes();
+  const findingDismiss = useFindingDismiss();
   // Fix it (0024 J1): the waiting feed says which recs the fixer can write.
   const { waiting, setReportOpen } = useWaiting();
   const fixRecs = useMemo(
@@ -124,6 +126,7 @@ export function CommercePage() {
         focus={focus}
         fixRecs={fixRecs}
         onOpenReport={setReportOpen}
+        findingDismiss={findingDismiss}
         adsHold={adsHold}
         sparks={sparks}
         initialTab={tab}

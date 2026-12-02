@@ -17,6 +17,7 @@ import { AdsFlightsTab } from './AdsFlightsTab';
 import { BriefingPanel } from './BriefingPanel';
 import { CommerceHeader } from './CommerceHeader';
 import { ComplianceTab } from './ComplianceTab';
+import type { FindingDismissProps } from './CompliancePanel';
 import { KpiStrip } from './KpiStrip';
 import { MerchantPanel } from './MerchantPanel';
 import { ProductsTable } from './ProductsTable';
@@ -92,6 +93,8 @@ export interface CommerceViewProps {
   sparks?: Spark[] | null;
   /** Open a work-order report by id: a ledger row's plan or order (v1.28). */
   onOpenReport?: (orderId: string) => void;
+  /** Dismiss on a compliance finding (hq 0034 A2), for the Compliance tab. */
+  findingDismiss?: FindingDismissProps;
 }
 
 /**
@@ -121,6 +124,7 @@ export function CommerceView({
   adsHold = null,
   sparks = null,
   onOpenReport,
+  findingDismiss,
 }: CommerceViewProps) {
   const [tab, setTabState] = useState<CommerceTab>(fixes || initialTab !== 'fixes' ? initialTab : 'overview');
   const setTab = (t: CommerceTab) => {
@@ -259,6 +263,7 @@ export function CommerceView({
           onAskDesk={onAskDesk?.finding}
           precheck={precheck}
           focusFinding={findingTarget}
+          findingDismiss={findingDismiss}
         />
       ) : tab === 'ads' ? (
         <AdsFlightsTab

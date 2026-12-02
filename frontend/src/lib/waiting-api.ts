@@ -495,9 +495,10 @@ export function filedRows(w: Pick<Waiting, 'counts' | 'filed'> | null): FiledRow
   if (hermes) rows.push({ key: 'recs', label: 'Compliance recommendations with a fix in hand', count: hermes, href: '/commerce' });
   if (theme.length) rows.push({ key: 'theme', label: 'Recommendations that need the theme', count: theme.length, href: '/commerce', notes: theme });
   if (done) rows.push({ key: 'workorders', label: `Work order${done === 1 ? '' : 's'} done`, count: done, opens: 'workorder' });
-  // Dismissed rows are in no lane; their reports still open from here (0024 J4).
+  // Reports marked read are in no lane; they still open from here, with Undo
+  // (0024 J4, 0034 A2).
   const dismissed = w.counts.workorder_dismissed ?? 0;
-  if (dismissed) rows.push({ key: 'dismissed', label: `Work order${dismissed === 1 ? '' : 's'} dismissed`, count: dismissed, opens: 'workorder' });
+  if (dismissed) rows.push({ key: 'dismissed', label: `Work order${dismissed === 1 ? '' : 's'} marked read`, count: dismissed, opens: 'workorder' });
   return rows;
 }
 
@@ -629,13 +630,25 @@ export async function fixRec(id: string | number): Promise<void> {
   if (!res.ok) throw new WaitingError(res.status, await detail(res, `Failed: ${res.status}`));
 }
 
-/** Dismiss (0024 J4): the operator has read the report. Not a decision. */
+/** The work-order mark (hq 0034 A2 wording): it hides a report the operator
+ * has read and dismisses no compliance finding. */
+export const MARK_READ_LABEL = 'Mark read';
+export const MARK_READ_TITLE = 'Hides this report from For you. It does not dismiss any compliance finding.';
+
+/** Mark read (0024 J4, the route is still `dismiss`): the operator has read
+ * the report. Not a decision. */
 export async function dismissOrder(id: string, note: string): Promise<void> {
   const res = await apiFetch(`/api/workorders/${encodeURIComponent(id)}/dismiss`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ note: note.replace(/\s+/g, ' ').trim().slice(0, DISMISS_NOTE_MAX) }),
   });
+  if (!res.ok) throw new WaitingError(res.status, await detail(res, `Failed: ${res.status}`));
+}
+
+/** Undo a mark (hq 0034 A2): the report is back in Waiting on you. */
+export async function undismissOrder(id: string): Promise<void> {
+  const res = await apiFetch(`/api/workorders/${encodeURIComponent(id)}/dismiss`, { method: 'DELETE' });
   if (!res.ok) throw new WaitingError(res.status, await detail(res, `Failed: ${res.status}`));
 }
 
@@ -665,7 +678,7 @@ export function rowStatusText(s: RowStatus): string {
     case 'fixed':
       return 'Fix requested; the patch shows in Fixes after the fixer’s next run';
     case 'dismissed':
-      return 'Dismissed; the report still opens from Filed';
+      return 'Marked read; the report still opens from Filed, where Undo brings it back';
     case 'requested':
       return s.action === 'merge'
         ? 'Merge requested; the dispatcher merges it into Foundry’s main within a minute, or says why not'
@@ -705,6 +718,9 @@ export interface WorkOrderReport {
   /** On a report read by id: Build it applies (a rec's finished read-only
    * Foundry investigation, the edit switch on, no edit order yet). */
   buildable?: boolean;
+  /** v1.35 (hq 0034 A2): the compliance findings a finding order names
+   * (`planRef` `approvals:finding:<id>`); null for any other order. */
+  findings?: string[] | null;
 }
 
 export async function fetchReports(): Promise<WorkOrderReport[]> {

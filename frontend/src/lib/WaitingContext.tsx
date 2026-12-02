@@ -14,6 +14,7 @@ import {
   requestMerge,
   rowKey,
   snoozeRec,
+  undismissOrder,
   type DispatchMode,
   type FiledRow,
   type MergeAction,
@@ -50,6 +51,8 @@ interface WaitingState {
   /** Fix it (0024 J1) and Dismiss (J4). */
   fix: (item: WaitingItem) => void;
   dismiss: (item: Pick<WaitingItem, 'kind' | 'id'>, note: string) => Promise<boolean>;
+  /** Undo a work-order mark (hq 0034 A2): the report is back in the list. */
+  undismiss: (id: string) => Promise<boolean>;
   /** Every row action at once, for the bell and the panel. */
   rowActions: RowActions;
 }
@@ -184,6 +187,27 @@ export function WaitingProvider({ children }: { children: ReactNode }) {
     [mark, refresh],
   );
 
+  /** Undo the mark: the row's state is cleared, so the report reads as it
+   * did before (Mark read is offered again). */
+  const undismiss = useCallback(
+    (id: string) => {
+      const key = { kind: 'workorder', id } as WaitingItem;
+      mark(key, { kind: 'busy' });
+      return undismissOrder(id).then(
+        () => {
+          setRowStatus(({ [rowKey(key)]: _gone, ...rest }) => rest);
+          void refresh();
+          return true;
+        },
+        (e) => {
+          mark(key, fail(e));
+          return false;
+        },
+      );
+    },
+    [mark, refresh],
+  );
+
   /** Merge or Discard a reviewed branch (hq 0034 D2), under the report's
    * `review:<id>` key. Resolves true once the click is written. */
   const merge = useCallback(
@@ -263,11 +287,12 @@ export function WaitingProvider({ children }: { children: ReactNode }) {
       snooze,
       fix,
       dismiss,
+      undismiss,
       merge,
       build,
       rowActions,
     }),
-    [waiting, error, loading, receivedAt, refresh, decisionsOpen, g1Open, bellOpen, reportOpen, rowStatus, dispatch, snooze, fix, dismiss, merge, build, rowActions],
+    [waiting, error, loading, receivedAt, refresh, decisionsOpen, g1Open, bellOpen, reportOpen, rowStatus, dispatch, snooze, fix, dismiss, undismiss, merge, build, rowActions],
   );
   return <WaitingContext.Provider value={value}>{children}</WaitingContext.Provider>;
 }

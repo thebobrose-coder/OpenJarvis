@@ -2,7 +2,7 @@ import { ScanSearch } from 'lucide-react';
 import type { ComplianceFinding, ComplianceFindings } from '../../lib/commerce-api';
 import { DashboardPanel } from '../Dashboard/DashboardPanel';
 import { Quiet } from '../shared/ui';
-import { CompliancePanel } from './CompliancePanel';
+import { CompliancePanel, type FindingDismissProps } from './CompliancePanel';
 import { PrecheckWidget, type PrecheckProps } from './PrecheckWidget';
 
 export interface ComplianceTabProps {
@@ -14,6 +14,8 @@ export interface ComplianceTabProps {
   onAskDesk?: (f?: ComplianceFinding) => void;
   /** A finding to show open (a patch card's chip): its rule group expands. */
   focusFinding?: string | null;
+  /** Dismiss on each open finding (hq 0034 A2). */
+  findingDismiss?: FindingDismissProps;
 }
 
 /**
@@ -22,7 +24,7 @@ export interface ComplianceTabProps {
  * followed the store switcher; a tab says so better than a last row did. The
  * paste-and-check tool comes first, as its own card, instead of inside the findings.
  */
-export function ComplianceTab({ findings, loading, error, precheck, onOpenFix, onAskDesk, focusFinding }: ComplianceTabProps) {
+export function ComplianceTab({ findings, loading, error, precheck, onOpenFix, onAskDesk, focusFinding, findingDismiss }: ComplianceTabProps) {
   return (
     <div id="commerce-compliance">
       <div className="grid grid-cols-12 gap-4 mb-4">
@@ -42,6 +44,7 @@ export function ComplianceTab({ findings, loading, error, precheck, onOpenFix, o
           onOpenFix={onOpenFix}
           onAskDesk={onAskDesk}
           focusFinding={focusFinding}
+          findingDismiss={findingDismiss}
         />
       </div>
     </div>

@@ -5,7 +5,7 @@
  */
 import type { SpeechBlock } from './voice-api';
 import { apiFetch } from './api';
-import { fetchFeed } from './http';
+import { failure, fetchFeed } from './http';
 
 /** Freshness metadata the proxy adds to every feed document. */
 export interface FeedMeta {
@@ -549,4 +549,50 @@ export async function decideRecommendation(
     const detail = await res.json().then((b) => b?.detail).catch(() => null);
     throw new Error(detail ? String(detail) : `Decision failed: ${res.status}`);
   }
+}
+
+// -- Dismiss a compliance finding (v1.35, hq 0034 A2) -------------------------
+
+/** One line of `<workspace data>/compliance/dismissed.json`. */
+export interface DismissedFinding {
+  id: string;
+  reason: string;
+  /** The Central date, YYYY-MM-DD. */
+  dismissed_at: string | null;
+}
+
+export const FINDING_REASON_MAX = 200;
+export const DISMISSED_PENDING = 'dismissed, clears at the next run';
+
+/** The reason a report drawer starts with. */
+export const reportReason = (reportId: string) => `False positive per work order ${reportId}`.slice(0, FINDING_REASON_MAX);
+
+/** One line, trimmed, at most 200 characters: what the route takes. */
+export const cleanReason = (reason: string) => reason.replace(/\s+/g, ' ').trim().slice(0, FINDING_REASON_MAX);
+
+/** The dismissed-findings file; empty when the data folder isn't configured (404). */
+export async function fetchDismissedFindings(): Promise<DismissedFinding[]> {
+  const res = await apiFetch('/api/compliance/dismissed');
+  if (res.status === 404) return [];
+  if (!res.ok) throw await failure(res, 'Reading the dismissed findings');
+  return (await res.json()).dismissed ?? [];
+}
+
+/** Dismiss one open finding with a reason. Appends to the file the sentinel
+ * reads; the finding moves to `dismissed` at its next run. Never retried. */
+export async function dismissFinding(id: string, reason: string): Promise<DismissedFinding> {
+  const res = await apiFetch(`/api/compliance/findings/${encodeURIComponent(id)}/dismiss`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason: cleanReason(reason) }),
+  });
+  if (!res.ok) throw await failure(res, 'Dismiss');
+  return res.json();
+}
+
+/** The open findings that are in the file: dismissed, waiting on the sentinel. */
+export function pendingDismissed(findings: Pick<ComplianceFindings, 'open_findings'> | null, dismissed: DismissedFinding[] | undefined): ComplianceFinding[] {
+  if (!findings || !dismissed?.length) return [];
+  const ids = new Set(dismissed.map((d) => d.id));
+  return (findings.open_findings ?? []).filter((f) => ids.has(f.id));
 }

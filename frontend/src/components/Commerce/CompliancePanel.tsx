@@ -1,5 +1,16 @@
+import { useState } from 'react';
 import { MessagesSquare, ShieldCheck } from 'lucide-react';
-import type { ComplianceFinding, ComplianceFindings, RuleGroup, Severity } from '../../lib/commerce-api';
+import {
+  DISMISSED_PENDING,
+  FINDING_REASON_MAX,
+  cleanReason,
+  pendingDismissed,
+  type ComplianceFinding,
+  type ComplianceFindings,
+  type DismissedFinding,
+  type RuleGroup,
+  type Severity,
+} from '../../lib/commerce-api';
 import { DashboardPanel } from '../Dashboard/DashboardPanel';
 import { SpeakButton } from '../shared/SpeakButton';
 import { firstBlock } from '../../lib/voice-api';
@@ -38,7 +49,116 @@ export function orderGroups(groups: RuleGroup[]): RuleGroup[] {
 /** "2 of 3 readings": a finding opened on writer copy by majority (A12). */
 export const readingsLabel = (r: NonNullable<ComplianceFinding['readings']>) => `${r.flagged} of ${r.of} readings`;
 
-function FindingLine({ f, onAskDesk }: { f: ComplianceFinding; onAskDesk?: (f: ComplianceFinding) => void }) {
+/** One finding's Dismiss call: in flight, or what the server refused. */
+export interface FindingStatus {
+  busy?: boolean;
+  error?: string;
+}
+
+/** Dismiss on a finding (hq 0034 A2): the file's entries, each call's state,
+ * and the call. */
+export interface FindingDismissProps {
+  dismissed: DismissedFinding[];
+  status: Record<string, FindingStatus>;
+  onDismiss: (id: string, reason: string) => void;
+}
+
+export const DISMISS_FINDING_LABEL = 'Dismiss finding';
+export const DISMISS_FINDING_TITLE =
+  'Record this finding as a false positive, with a reason. It clears at the next sentinel run. This is not Mark read on a report.';
+
+/** Dismiss one finding: a two-step confirm with a required one-line reason.
+ * Shared by the Compliance panel and the work-order report drawer. */
+export function FindingDismiss({
+  id,
+  initialReason = '',
+  status,
+  onDismiss,
+  startArmed = false,
+}: {
+  id: string;
+  /** The reason the input starts with (a report drawer names its report). */
+  initialReason?: string;
+  status?: FindingStatus;
+  onDismiss: (id: string, reason: string) => void;
+  /** Open with the confirm showing (tests). */
+  startArmed?: boolean;
+}) {
+  const [armed, setArmed] = useState(startArmed);
+  const [reason, setReason] = useState(initialReason);
+  const busy = status?.busy === true;
+  const error = status?.error && (
+    <span role="alert" className="text-ui-11" data-finding-error={id} style={{ color: 'var(--color-error)' }}>
+      {status.error}
+    </span>
+  );
+  if (!armed) {
+    return (
+      <>
+        <span data-dismiss-finding={id}>
+          <SmallButton disabled={busy} onClick={() => setArmed(true)} title={DISMISS_FINDING_TITLE}>
+            {busy ? 'Dismissing…' : DISMISS_FINDING_LABEL}
+          </SmallButton>
+        </span>
+        {error}
+      </>
+    );
+  }
+  const clean = cleanReason(reason);
+  return (
+    <span className="flex flex-wrap items-center gap-1.5 w-full">
+      <input
+        aria-label="Reason (required)"
+        data-finding-reason={id}
+        value={reason}
+        maxLength={FINDING_REASON_MAX}
+        placeholder="Reason (required, one line)"
+        onChange={(e) => setReason(e.target.value.replace(/[\r\n]+/g, ' '))}
+        className="text-ui-11 rounded px-1.5 py-0.5 min-w-0 flex-1"
+        style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text)', border: '1px solid var(--color-border)' }}
+      />
+      <span data-confirm-dismiss-finding={id}>
+        <SmallButton
+          tone="accent"
+          disabled={busy || !clean}
+          title={clean ? undefined : 'A reason is required'}
+          onClick={() => {
+            setArmed(false);
+            onDismiss(id, clean);
+          }}
+        >
+          Confirm: {DISMISS_FINDING_LABEL}
+        </SmallButton>
+      </span>
+      <SmallButton onClick={() => setArmed(false)}>Cancel</SmallButton>
+      {error}
+    </span>
+  );
+}
+
+/** A finding the file lists: "clears at the next run" while the feed still
+ * has it open. */
+export function DismissedChip({ entry, pending = true }: { entry: DismissedFinding; pending?: boolean }) {
+  return (
+    <span data-finding-dismissed={entry.id}>
+      <Chip tone="muted" title={entry.reason || undefined}>
+        {pending ? DISMISSED_PENDING : 'dismissed'}
+      </Chip>
+    </span>
+  );
+}
+
+function FindingLine({
+  f,
+  onAskDesk,
+  dismiss,
+}: {
+  f: ComplianceFinding;
+  onAskDesk?: (f: ComplianceFinding) => void;
+  /** Open findings only: an advisory one is not in `open_findings`. */
+  dismiss?: FindingDismissProps;
+}) {
+  const gone = dismiss?.dismissed.find((d) => d.id === f.id);
   return (
     <>
       <SeverityChip severity={f.severity} />
@@ -64,6 +184,7 @@ function FindingLine({ f, onAskDesk }: { f: ComplianceFinding; onAskDesk?: (f: C
           ask the desk
         </button>
       )}
+      {gone ? <DismissedChip entry={gone} /> : dismiss && <FindingDismiss id={f.id} status={dismiss.status[f.id]} onDismiss={dismiss.onDismiss} />}
     </>
   );
 }
@@ -88,10 +209,12 @@ function RuleGroups({
   findings,
   onAskDesk,
   focusFinding,
+  dismiss,
 }: {
   findings: ComplianceFindings;
   onAskDesk?: (f: ComplianceFinding) => void;
   focusFinding?: string | null;
+  dismiss?: FindingDismissProps;
 }) {
   const groups = orderGroups(findings.by_rule ?? []);
   if (groups.length === 0) return null;
@@ -120,7 +243,7 @@ function RuleGroups({
               ) : (
                 rows.map((f) => (
                   <li key={f.id} id={`finding-${f.id}`} className="flex flex-wrap items-center gap-1.5" data-finding={f.id}>
-                    <FindingLine f={f} onAskDesk={onAskDesk} />
+                    <FindingLine f={f} onAskDesk={onAskDesk} dismiss={dismiss} />
                   </li>
                 ))
               )}
@@ -146,6 +269,7 @@ export function CompliancePanel({
   onAskDesk,
   precheck,
   focusFinding,
+  findingDismiss,
 }: {
   findings: ComplianceFindings | null;
   loading?: boolean;
@@ -158,7 +282,13 @@ export function CompliancePanel({
   precheck?: PrecheckProps;
   /** A finding to show open: its rule group expands (a patch card's chip). */
   focusFinding?: string | null;
+  /** Dismiss on each open finding (hq 0034 A2); absent, the panel is read-only. */
+  findingDismiss?: FindingDismissProps;
 }) {
+  // Dismissed in the file, still open in the feed until the sentinel runs.
+  const pending = pendingDismissed(findings, findingDismiss?.dismissed);
+  const pendingBlock = pending.filter((f) => f.severity === 'block').length;
+  const blockCount = Math.max(0, (findings?.counts.block ?? 0) - pendingBlock);
   const byProperty = Object.entries(findings?.counts.open_by_property ?? {}).sort((a, b) => b[1] - a[1]);
   const advisory = findings?.advisory_findings ?? [];
   const majority = (findings?.open_findings ?? []).filter((f) => f.readings);
@@ -193,9 +323,14 @@ export function CompliancePanel({
             </span>
             {(findings.counts.block != null || findings.counts.fix != null) && (
               <span className="text-ui-11-5" data-severity-counts style={{ color: 'var(--color-text-secondary)' }}>
-                <span style={{ color: findings.counts.block ? 'var(--color-error)' : undefined }}>{num(findings.counts.block ?? 0)} block</span>
+                <span style={{ color: blockCount ? 'var(--color-error)' : undefined }}>{num(blockCount)} block</span>
                 {' · '}
                 {num(findings.counts.fix ?? 0)} fix
+              </span>
+            )}
+            {pending.length > 0 && (
+              <span className="text-ui-11-5" data-dismissed-pending style={{ color: 'var(--color-text-tertiary)' }}>
+                {num(pending.length)} dismissed, clear{pending.length === 1 ? 's' : ''} at the next run
               </span>
             )}
             {byProperty.map(([property, n]) => (
@@ -204,7 +339,7 @@ export function CompliancePanel({
               </Chip>
             ))}
           </div>
-          <RuleGroups findings={findings} onAskDesk={onAskDesk} focusFinding={focusFinding} />
+          <RuleGroups findings={findings} onAskDesk={onAskDesk} focusFinding={focusFinding} dismiss={findingDismiss} />
           {majority.length > 0 && (
             <details className="text-ui-11-5" data-majority style={{ color: 'var(--color-text-secondary)' }}>
               <summary className="cursor-pointer" style={{ color: 'var(--color-text-tertiary)' }}>
@@ -213,7 +348,7 @@ export function CompliancePanel({
               <ul className="flex flex-col gap-1 mt-1">
                 {majority.map((f) => (
                   <li key={f.id} className="flex flex-wrap items-center gap-1.5">
-                    <FindingLine f={f} onAskDesk={onAskDesk} />
+                    <FindingLine f={f} onAskDesk={onAskDesk} dismiss={findingDismiss} />
                   </li>
                 ))}
               </ul>

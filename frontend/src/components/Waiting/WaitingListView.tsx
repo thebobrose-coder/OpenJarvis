@@ -3,6 +3,8 @@ import { CheckCircle } from 'lucide-react';
 import { Chip, SmallButton } from '../shared/ui';
 import {
   DISMISS_NOTE_MAX,
+  MARK_READ_LABEL,
+  MARK_READ_TITLE,
   SNOOZE_DAYS,
   SNOOZE_DEFAULT,
   TABS,
@@ -49,7 +51,7 @@ export const isOpenable = (item: WaitingItem) =>
   (item.kind !== 'notice' && linkFor(item) != null);
 
 /** The row actions: Dispatch on a delegate row and Snooze on a rec (hq 0023);
- * Fix it on a product-copy rec and Dismiss on a work-order row (hq 0024). */
+ * Fix it on a product-copy rec and Mark read on a work-order row (hq 0024). */
 export interface RowActions {
   status: Record<string, RowStatus>;
   /** `mode` (hq 0034 D2): Investigate or Fix on a branch on a Foundry row. */
@@ -65,7 +67,9 @@ export interface RowActions {
   onNavigate?: (href: string) => void;
 }
 
-/** Dismiss with a one-click confirm and an optional one-line note (0024 J4).
+/** Mark a work-order report read, with a one-click confirm and an optional
+ * one-line note (0024 J4). It was labelled Dismiss until hq 0034 A2: it hides
+ * the report and dismisses no compliance finding, and the words now say so.
  * Shared by the work-order row and the report drawer. */
 export function DismissControl({ id, busy, onDismiss, onArmed }: { id: string; busy?: boolean; onDismiss: (note: string) => void; onArmed?: (armed: boolean) => void }) {
   const [armed, setArmedState] = useState(false);
@@ -77,8 +81,8 @@ export function DismissControl({ id, busy, onDismiss, onArmed }: { id: string; b
   if (!armed) {
     return (
       <span data-dismiss={id}>
-        <SmallButton disabled={busy} onClick={() => setArmed(true)} title="You've read the report: take the row off For you">
-          Dismiss
+        <SmallButton disabled={busy} onClick={() => setArmed(true)} title={MARK_READ_TITLE}>
+          {MARK_READ_LABEL}
         </SmallButton>
       </span>
     );
@@ -86,7 +90,7 @@ export function DismissControl({ id, busy, onDismiss, onArmed }: { id: string; b
   return (
     <span className="flex flex-wrap items-center gap-1.5">
       <input
-        aria-label="Dismiss note (optional)"
+        aria-label="Note (optional)"
         data-dismiss-note
         value={note}
         maxLength={DISMISS_NOTE_MAX}
@@ -104,7 +108,7 @@ export function DismissControl({ id, busy, onDismiss, onArmed }: { id: string; b
             onDismiss(note);
           }}
         >
-          Confirm: Dismiss
+          Confirm: {MARK_READ_LABEL}
         </SmallButton>
       </span>
       <SmallButton onClick={() => setArmed(false)}>Cancel</SmallButton>

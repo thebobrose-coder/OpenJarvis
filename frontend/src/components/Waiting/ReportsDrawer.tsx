@@ -1,8 +1,11 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Drawer } from '../shared/Drawer';
 import { X } from 'lucide-react';
-import { Chip, Quiet, SmallButton } from '../shared/ui';
+import { Chip, ExtLink, Quiet, SmallButton } from '../shared/ui';
 import { useWaiting } from '../../lib/WaitingContext';
+import { useFindingDismiss } from '../../hooks/useFindingDismiss';
+import { fetchCommerceFeed, reportReason, type ComplianceFinding } from '../../lib/commerce-api';
+import { DismissedChip, FindingDismiss, SeverityChip, type FindingDismissProps } from '../Commerce/CompliancePanel';
 import { BUILD_LABEL, ago, fetchReport, fetchReports, rowStatusText, type MergeAction, type RowStatus, type WorkOrderReport } from '../../lib/waiting-api';
 import { DismissControl } from './WaitingListView';
 
@@ -24,10 +27,65 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-/** Dismiss in the drawer (0024 J4): the row's state and the call. */
+/** Mark read in the drawer (0024 J4), and its Undo (hq 0034 A2): the row's
+ * state and the calls. */
 export interface ReportDismiss {
   status?: RowStatus;
   onDismiss: (id: string, note: string) => void;
+  onUndo?: (id: string) => void;
+}
+
+/** Dismiss on the findings a finding order names (hq 0034 A2). `open` is the
+ * latest `open_findings`, null until it is read. */
+export interface ReportFindings extends FindingDismissProps {
+  open: ComplianceFinding[] | null;
+}
+
+export const FINDINGS_NOTE = 'Dismiss finding records a false positive in the sentinel’s file. Mark read only hides this report.';
+
+/** The findings a finding order's report is about, each with its own Dismiss,
+ * the reason prefilled with the report's id. */
+function FindingsBlock({ report, findings }: { report: WorkOrderReport; findings: ReportFindings }) {
+  return (
+    <Field label="Findings this report names">
+      <ul className="flex flex-col gap-1.5 m-0 p-0 list-none" data-report-findings={report.id}>
+        {(report.findings ?? []).map((id) => {
+          const f = findings.open?.find((x) => x.id === id);
+          const gone = findings.dismissed.find((d) => d.id === id);
+          return (
+            <li key={id} className="flex flex-wrap items-center gap-1.5" data-report-finding={id}>
+              {f ? (
+                <>
+                  <SeverityChip severity={f.severity} />
+                  <ExtLink url={f.link} title="Open">
+                    {f.location ?? id.slice(0, 8)}
+                  </ExtLink>
+                  {f.rule && <span style={{ color: 'var(--color-text-tertiary)' }}>{f.rule}</span>}
+                  {f.quote && <span className="italic">“{f.quote}”</span>}
+                </>
+              ) : (
+                <span className="font-mono">{id.slice(0, 8)}</span>
+              )}
+              {gone ? (
+                <DismissedChip entry={gone} pending={!!f} />
+              ) : findings.open == null ? (
+                <span style={{ color: 'var(--color-text-tertiary)' }}>waiting for the findings feed</span>
+              ) : !f ? (
+                <Chip tone="muted" title="Not in the latest open findings: resolved, or already cleared">
+                  no longer open
+                </Chip>
+              ) : (
+                <FindingDismiss id={id} initialReason={reportReason(report.id)} status={findings.status[id]} onDismiss={findings.onDismiss} />
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      <span className="text-ui-11" style={{ color: 'var(--color-text-tertiary)' }}>
+        {FINDINGS_NOTE}
+      </span>
+    </Field>
+  );
 }
 
 const shortDate = (iso: string) => {
@@ -185,19 +243,23 @@ function ReviewBlock({ report, review, startArmed }: { report: WorkOrderReport; 
   );
 }
 
-/** One report: read-only but for Dismiss (0023 O4, 0024 J4) and, v1.34, Build
- * it on a finished investigation and Merge or Discard on a reviewed branch. */
+/** One report: read-only but for Mark read and its Undo (0023 O4, 0024 J4,
+ * 0034 A2), Dismiss on the findings a finding order names (0034 A2) and,
+ * v1.34, Build it on a finished investigation and Merge or Discard on a
+ * reviewed branch. */
 export function ReportView({
   report,
   now,
   dismiss,
   review,
   build,
+  findings,
   startArmed,
 }: {
   report: WorkOrderReport;
   now: number;
   dismiss?: ReportDismiss;
+  findings?: ReportFindings;
   review?: ReportReview;
   build?: ReportBuild;
   /** Open with this confirm showing (tests). */
@@ -216,8 +278,15 @@ export function ReportView({
         {report.dismissedAt && (
           <span data-dismissed={report.id}>
             <Chip tone="muted" title={report.dismissNote ?? undefined}>
-              dismissed {shortDate(report.dismissedAt)}
+              marked read {shortDate(report.dismissedAt)}
             </Chip>
+          </span>
+        )}
+        {report.dismissedAt && dismiss?.onUndo && (
+          <span data-undo-dismiss={report.id}>
+            <SmallButton disabled={dismiss.status?.kind === 'busy'} onClick={() => dismiss.onUndo!(report.id)} title="Bring this report back to Waiting on you">
+              Undo
+            </SmallButton>
           </span>
         )}
       </div>
@@ -252,6 +321,7 @@ export function ReportView({
       <Field label="Summary">
         <span className="whitespace-pre-wrap">{report.summary ?? 'No summary in the report.'}</span>
       </Field>
+      {findings && (report.findings?.length ?? 0) > 0 && <FindingsBlock report={report} findings={findings} />}
       {report.buildable && build && <BuildControl id={report.id} status={build.status} onBuild={build.onBuild} startArmed={startArmed === 'build'} />}
       {report.review && <ReviewBlock report={report} review={review} startArmed={startArmed === 'merge' || startArmed === 'discard' ? startArmed : undefined} />}
     </article>
@@ -265,8 +335,10 @@ export function ReportsView({
   now,
   status = {},
   onDismiss,
+  onUndo,
   onMerge,
   onBuild,
+  findings,
 }: {
   reports: WorkOrderReport[];
   open: string;
@@ -274,8 +346,10 @@ export function ReportsView({
   /** Row states by `workorder:<id>`, `review:<id>` and `build:<id>`. */
   status?: Record<string, RowStatus>;
   onDismiss?: (id: string, note: string) => void;
+  onUndo?: (id: string) => void;
   onMerge?: (id: string, action: MergeAction) => void;
   onBuild?: (id: string) => void;
+  findings?: ReportFindings;
 }) {
   const shown = open === '*' ? reports : reports.filter((r) => r.id === open);
   if (shown.length === 0) return <Quiet>{open === '*' ? 'No work-order reports in the last 7 days.' : 'That report is gone.'}</Quiet>;
@@ -286,7 +360,8 @@ export function ReportsView({
           key={r.id}
           report={r}
           now={now}
-          dismiss={onDismiss ? { status: status[`workorder:${r.id}`], onDismiss } : undefined}
+          dismiss={onDismiss ? { status: status[`workorder:${r.id}`], onDismiss, onUndo } : undefined}
+          findings={findings}
           review={onMerge ? { status: status[`review:${r.id}`], onMerge } : undefined}
           build={onBuild ? { status: status[`build:${r.id}`], onBuild } : undefined}
         />
@@ -297,7 +372,7 @@ export function ReportsView({
 
 /** The drawer shell: reads the 7-day list ('*'), or one report by id at any age. */
 export function ReportsDrawer() {
-  const { reportOpen, setReportOpen, rowStatus, dismiss, merge, build } = useWaiting();
+  const { reportOpen, setReportOpen, rowStatus, dismiss, undismiss, merge, build } = useWaiting();
   const [reports, setReports] = useState<WorkOrderReport[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
@@ -315,6 +390,22 @@ export function ReportsDrawer() {
   const onDismiss = (id: string, note: string) => {
     void dismiss({ kind: 'workorder', id }, note).then((ok) => ok && setReload((n) => n + 1));
   };
+  const onUndo = (id: string) => {
+    void undismiss(id).then((ok) => ok && setReload((n) => n + 1));
+  };
+
+  // A finding order's report (hq 0034 A2): the dismissed file and the latest
+  // open findings are read only when a shown report names findings.
+  const namesFindings = (reports ?? []).some((r) => (r.findings?.length ?? 0) > 0);
+  const findingDismiss = useFindingDismiss(namesFindings);
+  const [openFindings, setOpenFindings] = useState<ComplianceFinding[] | null>(null);
+  useEffect(() => {
+    if (!namesFindings) return;
+    fetchCommerceFeed('compliance_findings').then(
+      (doc) => setOpenFindings(doc?.open_findings ?? []),
+      () => {}, // a failed read keeps the last copy
+    );
+  }, [namesFindings, reload]);
 
   // The dispatcher answers a Merge or Discard within a minute: look again then.
   const onMerge = (id: string, action: MergeAction) => {
@@ -339,7 +430,7 @@ export function ReportsDrawer() {
           <X size={16} />
         </button>
       </header>
-      {reports ? <ReportsView reports={reports} open={reportOpen} now={Date.now()} status={rowStatus} onDismiss={onDismiss} onMerge={onMerge} onBuild={onBuild} /> : <Quiet>{error ?? 'Loading…'}</Quiet>}
+      {reports ? <ReportsView reports={reports} open={reportOpen} now={Date.now()} status={rowStatus} onDismiss={onDismiss} onUndo={onUndo} onMerge={onMerge} onBuild={onBuild} findings={{ ...findingDismiss, open: openFindings }} /> : <Quiet>{error ?? 'Loading…'}</Quiet>}
     </Drawer>
   );
 }
