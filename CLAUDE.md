@@ -25,6 +25,11 @@ checkout, its own session). Build views over Hermes data, never pipelines.
   `_data\workorders\approvals\` the app writes only `merge-<id>.ok` and
   `discard-<id>.ok`. Edit orders are Foundry-only and stay behind `[dispatch]
   edit_scope`, which hq turns on, never this session.
+- Dismissals (hq 0034 A2): `compliance_routes.py` only appends to
+  `_data\compliance\dismissed.json` (the sentinel's file): never remove or rewrite an
+  entry, and keep the existing text as it is. Undo removes one file in
+  `_data\workorders\dismissed\` and nothing else. Never press Dismiss finding, Mark read
+  or Undo on live data without the operator.
 - Contract: `hq/contracts/openjarvis-hermes.md` in the private workspace. Never edit
   workspace files from here, except appending `## Result` to an inbox brief.
 

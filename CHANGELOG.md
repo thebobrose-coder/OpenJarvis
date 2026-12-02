@@ -1009,6 +1009,32 @@ Foundry mirror v0.3). Four pieces, each inert until its other side ships:
   standing approval says "Publishes HH:MM under your standing approval" with
   the time left, above the card. Approve and Reject work as before.
 
+**Dismiss on a compliance finding, and Undo on a report marked read** (hq 0034
+A2, contract v1.35 §10.6). Dismissing a finding used to be a hand edit of the
+sentinel's `compliance/dismissed.json`, and the only Dismiss in the app hid a
+work-order report without touching any finding.
+
+- **Dismiss finding.** Each open finding in the Compliance panel, and each
+  finding a finding order names in its report drawer, has **Dismiss finding**:
+  a two-step confirm with a required one-line reason (200 characters at most;
+  from a report it starts as "False positive per work order <id>").
+  `POST /api/compliance/findings/<id>/dismiss` appends `{id, reason,
+  dismissed_at}` (the Central date) to the file by temp file and rename. The
+  existing text is kept as it is; nothing is ever removed or rewritten. A
+  repeat is 409; an id that is not in the latest open findings, or a missing,
+  multi-line or too-long reason, is 400. Until the next sentinel run the
+  finding reads "dismissed, clears at the next run" and is left out of the
+  panel's block count. `GET /api/compliance/dismissed` lists the file.
+- **Mark read.** The work-order Dismiss is now labelled **Mark read**; its
+  tooltip says it hides the report from For you and dismisses no compliance
+  finding. The Filed row reads "Work orders marked read". The route and the
+  file (`workorders/dismissed/<id>.json`) are unchanged.
+- **Undo.** A report marked read shows **Undo** in the reports drawer (from
+  Filed or a Commerce ledger row), with no confirm.
+  `DELETE /api/workorders/<id>/dismiss` removes that one mark and nothing
+  else (404 when there is none); the report is back in Waiting on you.
+- Every route answers loopback only.
+
 ### Changed
 
 **Upstream sync, 2026-11-30** (hq 0013; upstream `ac4feda0`, 198 commits since
