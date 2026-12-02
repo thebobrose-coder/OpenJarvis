@@ -28,8 +28,10 @@ Two writes: ``POST /api/decisions/decide`` stamps one decision box (tick in
 exactly the A5 form; decline, which keeps the box unticked and records that
 the default was kept; defer, unticked until a date; ``/decisions/tick`` is the
 tick alone), and ``POST /api/workorders/<id>/dismiss`` records that the
-operator has read a work-order report (hq 0024 J4). Every route answers only
-requests from this machine.
+operator has read a work-order report (hq 0024 J4); ``DELETE`` on the same
+path takes that mark back (hq 0034 A2). Neither dismisses a compliance
+finding: that is ``compliance_routes``. Every route answers only requests
+from this machine.
 """
 
 from __future__ import annotations
@@ -564,6 +566,26 @@ def _order_beside(path: Path, rid: str) -> dict[str, Any]:
     return doc if isinstance(doc, dict) else {}
 
 
+# v1.35 (hq 0034 A2): a finding order's planRef names one finding, and its
+# goal lists every finding on the page as "- finding <id> | rule: ...".
+FINDING_REF = re.compile(r"^approvals:finding:([0-9a-f]{8,64})$")
+_NAMED_FINDING = re.compile(r"\bfinding ([0-9a-f]{8,64})\b")
+FINDINGS_MAX = 20
+
+
+def finding_ids(order: dict[str, Any]) -> list[str]:
+    """The compliance findings a finding order is about: the one in its
+    ``planRef``, then the others its goal lists. Empty for any other order."""
+    ref = FINDING_REF.match(str(order.get("planRef") or ""))
+    if not ref:
+        return []
+    ids = [ref.group(1)]
+    for fid in _NAMED_FINDING.findall(str(order.get("goal") or "")):
+        if fid not in ids:
+            ids.append(fid)
+    return ids[:FINDINGS_MAX]
+
+
 def merge_requested(root: Path, rid: str, merge: dict[str, Any]) -> str | None:
     """The operator's click the dispatcher has not acted on yet: ``merge`` or
     ``discard``, the newer file when both are there. A click already answered
@@ -625,8 +647,11 @@ def _report_entry(
         "goal": None,
         "diff": None,
     }
+    order = _order_beside(path, rid)
+    # v1.35 (hq 0034 A2): the findings a finding order names, so the drawer
+    # can offer Dismiss on each.
+    entry["findings"] = finding_ids(order) or None
     if state:
-        order = _order_beside(path, rid)
         goal = str(order.get("goal") or "").strip().split("\n", 1)[0]
         entry["goal"] = _clip(goal, 200) or None
         entry["diff"] = {"stat": str(diff.get("stat") or "")[:STAT_MAX]}
@@ -803,6 +828,19 @@ def dismiss_order(data: Path, order_id: str, note: str, now: datetime) -> dict:
         if tmp.exists():
             tmp.unlink()
     return doc
+
+
+def undismiss_order(data: Path, order_id: str) -> dict[str, Any]:
+    """Undo a dismissal (hq 0034 A2): remove ``workorders/dismissed/<id>.json``
+    and nothing else. 404 when there is no such mark."""
+    if not ORDER_ID.fullmatch(order_id):
+        raise HTTPException(status_code=400, detail="Invalid work-order id")
+    target = data / "workorders" / "dismissed" / f"{order_id}.json"
+    try:
+        target.unlink()
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Not dismissed") from None
+    return {"id": order_id, "dismissed": False}
 
 
 def review_row(r: dict[str, Any]) -> dict[str, Any]:
@@ -1419,6 +1457,18 @@ def post_dismiss(order_id: str, request: Request, body: DismissBody | None = Non
             status_code=404, detail="Workspace data folder not configured"
         )
     return dismiss_order(data, order_id, note, datetime.now(timezone.utc))
+
+
+@waiting_router.delete("/workorders/{order_id}/dismiss")
+def delete_dismiss(order_id: str, request: Request):
+    """Undo (hq 0034 A2): the report is back where it was before the mark."""
+    _local_only(request)
+    data = _data_dir()
+    if data is None:
+        raise HTTPException(
+            status_code=404, detail="Workspace data folder not configured"
+        )
+    return undismiss_order(data, order_id)
 
 
 @waiting_router.post("/workorders/{order_id}/{action}")

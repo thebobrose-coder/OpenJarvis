@@ -809,6 +809,63 @@ def test_a_dismissed_blocked_row_leaves_for_you_and_stays_in_reports(wired, data
     assert kept["dismissedAt"] is None
 
 
+# ---------- Undo a dismissal, and a finding order's findings (hq 0034 A2) ----------
+
+
+def test_undo_removes_only_the_named_mark(wired, data):
+    _report(data, "blocked", WO_BLOCKED, "blocked")
+    _report(data, "done", WO_DONE, "done")
+    root = data / "workorders"
+    c = _client()
+    c.post(f"/api/workorders/{WO_BLOCKED}/dismiss", json={"note": "by mistake"})
+    c.post(f"/api/workorders/{WO_DONE}/dismiss")
+    before = _snapshot(root)
+    other = (root / "dismissed" / f"{WO_DONE}.json").read_bytes()
+    r = c.delete(f"/api/workorders/{WO_BLOCKED}/dismiss")
+    assert r.status_code == 200, r.text
+    assert [p.name for p in (root / "dismissed").iterdir()] == [f"{WO_DONE}.json"]
+    assert (root / "dismissed" / f"{WO_DONE}.json").read_bytes() == other
+    assert _snapshot(root) == before
+    # The report is back in Waiting on you.
+    body = c.get("/api/waiting").json()
+    assert [i["id"] for i in body["items"] if i["kind"] == "workorder"] == [WO_BLOCKED]
+    assert body["counts"]["workorder_dismissed"] == 1
+    # A second Undo, a bad id and another machine.
+    assert c.delete(f"/api/workorders/{WO_BLOCKED}/dismiss").status_code == 404
+    assert c.delete("/api/workorders/wo-1/dismiss").status_code == 400
+    assert c.delete("/api/workorders/..%2Fetc/dismiss").status_code in (400, 404)
+    far = _client("10.0.0.5").delete(f"/api/workorders/{WO_DONE}/dismiss")
+    assert far.status_code == 403
+    assert (root / "dismissed" / f"{WO_DONE}.json").exists()
+
+
+def test_a_finding_order_report_lists_its_findings(wired, data):
+    first, second = "a" * 32, "b" * 32
+    _report(data, "done", WO_DONE, "done")
+    _report(data, "blocked", WO_BLOCKED, "blocked")
+    (data / "workorders" / "done" / f"{WO_DONE}.json").write_text(
+        json.dumps(
+            {
+                "id": WO_DONE,
+                "planRef": f"approvals:finding:{first}",
+                "goal": "Investigate the findings on this page.\n"
+                f"- finding {first} | rule: 1. Sample\n"
+                f"- finding {second} | rule: 2. Sample",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (data / "workorders" / "blocked" / f"{WO_BLOCKED}.json").write_text(
+        json.dumps({"id": WO_BLOCKED, "planRef": "approvals:rec:abc123abc123"}),
+        encoding="utf-8",
+    )
+    one = _client().get(f"/api/workorders/reports/{WO_DONE}").json()
+    assert one["findings"] == [first, second]
+    reports = _client().get("/api/workorders/reports").json()["reports"]
+    by_id = {r["id"]: r["findings"] for r in reports}
+    assert by_id == {WO_DONE: [first, second], WO_BLOCKED: None}
+
+
 # ---------- Filed: recs that need the theme (hq 0024 J1) ----------
 
 

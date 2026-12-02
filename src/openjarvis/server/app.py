@@ -25,6 +25,7 @@ from openjarvis.server.bizdev_routes import bizdev_router
 from openjarvis.server.breaking_news_routes import create_breaking_news_router
 from openjarvis.server.commerce_routes import commerce_router
 from openjarvis.server.comparison import comparison_router
+from openjarvis.server.compliance_routes import compliance_router
 from openjarvis.server.connectors_router import create_connectors_router
 from openjarvis.server.content_routes import content_router
 from openjarvis.server.dashboard import dashboard_router
@@ -568,6 +569,7 @@ def create_app(
     app.include_router(trading_router)
     app.include_router(stack_router)
     app.include_router(waiting_router)
+    app.include_router(compliance_router)
     app.include_router(dispatch_router)
     app.include_router(studio_router)
     app.include_router(g1_router)
