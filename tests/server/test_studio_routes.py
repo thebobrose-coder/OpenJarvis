@@ -635,6 +635,26 @@ def test_no_note_from_an_earlier_stage(studio):
     assert row["stageNote"] is None  # "1 pass" belongs to scripted, not awaiting-g0
 
 
+def test_the_card_names_the_seed_and_proposal_it_came_from(studio):
+    """v1.37.1: the Content page ties a queued proposal to its episode."""
+    row = _client().get("/api/studio/episodes").json()["episodes"][0]
+    assert row["signalId"] is None and row["proposalId"] is None
+
+    m = _manifest("narrating")
+    m["signalId"] = "sig-1"
+    m["proposalId"] = "00000000-0000-4000-8000-000000000001"
+    (studio / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+    row = _client().get("/api/studio/episodes").json()["episodes"][0]
+    assert row["signalId"] == "sig-1"
+    assert row["proposalId"] == "00000000-0000-4000-8000-000000000001"
+
+    m["signalId"] = {"not": "text"}
+    (studio / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+    assert (
+        _client().get("/api/studio/episodes").json()["episodes"][0]["signalId"] is None
+    )
+
+
 def test_source_index_names_the_sources_when_the_snapshot_exists(studio):
     client = _client()
     assert client.get(f"/api/studio/episodes/{EID}").json()["sourceIndex"] is None

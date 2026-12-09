@@ -6,7 +6,7 @@ import { isEpisodeId } from '../components/Content/episodes';
 import { ALL_PROPERTIES } from '../components/Content/format';
 import { useContentData } from '../hooks/useContentData';
 import { scrollToWhenReady } from '../lib/waiting-api';
-import { fetchStudioStatus, type StudioStatus } from '../lib/studio-api';
+import { fetchEpisodes, fetchStudioStatus, type EpisodeSummary, type StudioStatus } from '../lib/studio-api';
 import { studioLine } from '../components/Studio/summary';
 import { useAppStore } from '../lib/store';
 import { contextBlock } from '../lib/desks-api';
@@ -34,8 +34,10 @@ export function ContentPage() {
   const [property, setProperty] = useState(ALL_PROPERTIES);
   // The studio's one line (widescreen plan 5.2): its page holds the rest.
   const [studioStatus, setStudioStatus] = useState<StudioStatus | null>(null);
+  // The episode summaries tie a queued proposal to the episode it became.
+  const [studioEpisodes, setStudioEpisodes] = useState<EpisodeSummary[]>([]);
   useEffect(() => {
-    const load = () => fetchStudioStatus().then(setStudioStatus, () => {});
+    const load = () => Promise.all([fetchStudioStatus().then(setStudioStatus, () => {}), fetchEpisodes().then(setStudioEpisodes, () => {})]);
     void load();
     const poll = window.setInterval(() => void load(), 5 * 60 * 1000);
     return () => window.clearInterval(poll);
@@ -110,6 +112,7 @@ export function ContentPage() {
         onClearNotice={data.clearNotice}
         studio={studioLine(studioStatus, () => navigate('/studio'))}
         studioStatus={studioStatus}
+        studioEpisodes={studioEpisodes}
       />
     </PageFrame>
   );

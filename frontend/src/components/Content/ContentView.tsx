@@ -52,6 +52,8 @@ export interface ContentViewProps {
   studio?: { text: string; onOpen: () => void } | null;
   /** The studio status, for a queued episode seed's place in its lane (v1.37). */
   studioStatus?: StudioStatus | null;
+  /** The episode summaries, to tie a queued proposal to the episode it became (v1.37.1). */
+  studioEpisodes?: EpisodeSummary[];
   /** For tests: the Sent tab's drawer open on this proposal. */
   initialSentOpen?: string | null;
 }
@@ -103,7 +105,7 @@ export function ContentView(props: ContentViewProps) {
     }
   }
 
-  const states = seedStates(lanePositions, props.studioStatus);
+  const states = seedStates(lanePositions, props.studioStatus, props.studioEpisodes ?? []);
 
   const pillarsByProperty: Record<string, string[]> = {};
   for (const p of [...applied.pending, ...applied.recent]) {

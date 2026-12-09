@@ -340,6 +340,10 @@ def _action_pending(folder: Path) -> dict[str, Any] | None:
     return doc if isinstance(doc, dict) and doc.get("action") in ACTIONS else None
 
 
+def _text(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
 def _summary(
     folder: Path, m: dict[str, Any], held: set[str] | None = None
 ) -> dict[str, Any]:
@@ -365,6 +369,10 @@ def _summary(
         "postId": m.get("postId"),
         "stoppedReason": m.get("stoppedReason"),
         "stageNote": _stage_note(m),
+        # The seed and the proposal the episode came from, so the Content
+        # page can tie a queued proposal to its episode (v1.37.1).
+        "signalId": _text(m.get("signalId")),
+        "proposalId": _text(m.get("proposalId")),
         "rewrites": m.get("rewrites") or 0,
         "g0Pending": (folder / "g0.json").is_file(),
         # v0.4.5: an action.json waiting for the studio, and whether this

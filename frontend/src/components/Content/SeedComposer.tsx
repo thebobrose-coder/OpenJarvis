@@ -145,15 +145,15 @@ const httpsLinks = (p: Pick<Proposal, 'source_links'>) => (p.source_links ?? [])
 const tagLane = (lane: Lane, classes: EpisodeClass[]) => tagAllowed({ lane: lane.lane, content_type: lane.content_type }, classes);
 
 /**
- * What a resend is, as one line (v1.37): Hermes links the two records and keeps
- * the rationale, evidence and origin. The line names what still isn't carried.
+ * What a resend is, as one line (v1.37.1): Hermes links the two records and
+ * keeps the rationale, evidence, origin and format itself (the body has no key
+ * for them). The line names what still isn't carried: links past five.
  */
 export function resendNotice(p: Proposal, lane: Lane): string {
   const dropped: string[] = [];
   const links = httpsLinks(p);
   if (!isEpisode(lane) && links.length > SEED_LIMITS.links) dropped.push(`${links.length - SEED_LIMITS.links} of ${links.length} links (a seed takes ${SEED_LIMITS.links})`);
-  if (p.format) dropped.push(`its format (${humanize(p.format)})`);
-  const base = 'This goes as a new seed with a new id, linked to the refused one; Hermes keeps its rationale, evidence and origin.';
+  const base = 'This goes as a new seed with a new id, linked to the refused one; Hermes keeps its rationale, evidence, origin and format.';
   return dropped.length ? `${base} Not carried: ${dropped.join('; ')}.` : base;
 }
 

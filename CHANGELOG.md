@@ -1114,8 +1114,14 @@ first and a desk lane were dropped.
 - `POST /api/content/seeds` accepts `source_links`, `episode`, `lane` and
   `resent_from`, shape-checked as the bridge checks them (`url` with
   `source_links` is 400).
-- Still not carried, and the composer says so: links past five, and a short's
-  `format`.
+- Still not carried, and the composer says so: links past five. Hermes copies
+  a short's `format` from the refused record itself, so the line never lists it.
+- **The episode a queued seed became** (contract v1.37.1). A queued row whose
+  seed the studio has taken shows "in the studio · <stage>", "episode
+  published" or "episode stopped", joined from the episode summaries'
+  `signalId` and `proposalId` (two keys the summary now passes from the
+  manifest) and from the studio status `inFlight[].signalId` once Foundry
+  writes it. A seed back in its lane, or held, still reads from the status.
 
 **Unreadable sources in plain words, and dropped sources at G0**
 (`foundry-seed-proposal.md` v2.15, `foundry-studio.md` v0.6). Foundry's intake

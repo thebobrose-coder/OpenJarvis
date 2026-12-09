@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { ContentProposals, ContentSeedbank, Proposal } from '../../lib/content-api';
 import type { ContentFeedStates } from '../../hooks/useContentData';
-import type { StudioStatus } from '../../lib/studio-api';
+import type { EpisodeSummary, StudioStatus } from '../../lib/studio-api';
 import { ContentView, type ContentViewProps } from './ContentView';
 import { ALL_PROPERTIES, isPdfUrl, reasonLabel, reasonsLine } from './format';
 import { DecidedItem, episodeEditProblems } from './ProposalsQueue';
@@ -119,6 +119,43 @@ describe('seed states', () => {
     expect(states['sig-q1'].label).toBe('episode lane position 1');
     expect(states['sig-q2'].label).toContain('waits for its post');
     expect(states['sig-held']).toMatchObject({ label: 'held in the studio · rejected', tone: 'warning', episodeId: '01SAMPLEEPISODE' });
+  });
+
+  const episode = (over: Partial<EpisodeSummary>): EpisodeSummary => ({ episodeId: '01SAMPLE', stage: 'narrating', updatedAt: '2026-12-08T10:00:00Z', ...over }) as EpisodeSummary;
+
+  it('ties a queued proposal to the episode it became, by signal id or proposal id', () => {
+    const eps = [
+      episode({ episodeId: '01A', signalId: 'sig-a', stage: 'narrating' }),
+      episode({ episodeId: '01B', proposalId: ID(40), stage: 'published' }),
+      episode({ episodeId: '01C', signalId: 'sig-c', stage: 'stopped' }),
+      episode({ episodeId: '01D' }),
+    ];
+    const s = seedStates({}, null, eps);
+    expect(s['sig-a']).toMatchObject({ label: 'in the studio · narrating', tone: 'accent', episodeId: '01A' });
+    expect(s['sig-c']).toMatchObject({ label: 'episode stopped', tone: 'muted' });
+    expect(seedStateOf(proposal(5, { id: ID(40), result: { reasons: [] } }), s)).toMatchObject({ label: 'episode published', tone: 'success', episodeId: '01B' });
+    expect(seedStateOf(proposal(5, { result: { reasons: [], signalId: 'sig-a' } }), s)?.label).toBe('in the studio · narrating');
+  });
+
+  it('lets the newest episode of a requeued seed stand, and the status override a summary', () => {
+    const eps = [
+      episode({ episodeId: '01NEW', signalId: 'sig-x', stage: 'awaiting-g0', updatedAt: '2026-12-08T12:00:00Z' }),
+      episode({ episodeId: '01OLD', signalId: 'sig-x', stage: 'stopped', updatedAt: '2026-12-07T12:00:00Z' }),
+      episode({ episodeId: '01HELD', signalId: 'sig-held', stage: 'rejected' }),
+      episode({ episodeId: '01Q', signalId: 'sig-q1', stage: 'stopped' }),
+    ];
+    const s = seedStates({}, STUDIO, eps);
+    expect(s['sig-x']).toMatchObject({ label: 'in the studio · awaiting g0', episodeId: '01NEW' });
+    // Held and back-in-the-lane come from the status and win over the ended episode.
+    expect(s['sig-held'].label).toBe('held in the studio · rejected');
+    expect(s['sig-q1'].label).toBe('episode lane position 1');
+  });
+
+  it('reads inFlight signal ids once the studio writes them, and tolerates their absence', () => {
+    const flying = { lanes: [], inFlight: [{ episodeId: '01F', propertyId: 'alpha', stage: 'visualizing', since: '', signalId: 'sig-f' }, { episodeId: '01G', propertyId: 'alpha', stage: 'narrating', since: '' }] } as unknown as StudioStatus;
+    const s = seedStates({}, flying);
+    expect(s['sig-f']).toMatchObject({ label: 'in the studio · visualizing', episodeId: '01F' });
+    expect(Object.keys(s)).toEqual(['sig-f']);
   });
 
   it('gives a state only to a queued proposal the feeds know', () => {
@@ -276,7 +313,7 @@ describe('send again', () => {
     });
     expect(d?.source_prompt_id).toBeUndefined();
     expect(d?.notice).toContain('linked to the refused one');
-    expect(d?.notice).toContain('Hermes keeps its rationale, evidence and origin');
+    expect(d?.notice).toContain('Hermes keeps its rationale, evidence, origin and format');
     expect(d?.notice).not.toContain('Not carried');
   });
 
@@ -298,10 +335,12 @@ describe('send again', () => {
     expect(d).toMatchObject({ lane: 'long', desk: 'feed:sim', queries: ['budget rig'] });
   });
 
-  it('says what is still not carried: links past five and the format', () => {
+  it('says what is still not carried: links past five, and never the format', () => {
     const six = Array.from({ length: 6 }, (_, i) => `https://example.com/${i}`);
     const p = proposal(9, { source_links: six, format: 'sample_format' });
-    expect(resendNotice(p, short)).toContain('Not carried: 1 of 6 links (a seed takes 5); its format (sample format).');
+    expect(resendNotice(p, short)).toContain('Not carried: 1 of 6 links (a seed takes 5).');
+    expect(resendNotice(p, short)).toContain('Hermes keeps its rationale, evidence, origin and format');
+    expect(resendNotice(proposal(9, { format: 'sample_format' }), short)).not.toContain('Not carried');
     expect(draftFromProposal({ ...p, status: 'intake_rejected' }, SEEDBANK)?.links).toHaveLength(5);
     expect(resendNotice(proposal(9, { source_links: [] }), long)).not.toContain('Not carried');
   });
@@ -475,6 +514,11 @@ describe('ContentView, the Sent tab', () => {
 
   it('offers no resend without the seed handlers', () => {
     expect(view({ onQueueSeed: undefined, onVerifyProduct: undefined })).not.toContain('Send again');
+  });
+
+  it('shows a queued proposal’s episode from the episode summaries', () => {
+    const studioEpisodes = [{ episodeId: '01SAMPLE', signalId: 'sig-short', stage: 'assembling', updatedAt: '2026-12-08T10:00:00Z' }] as EpisodeSummary[];
+    expect(view({ studioEpisodes })).toContain('in the studio · assembling');
   });
 
   it('opens the record from the tab', () => {

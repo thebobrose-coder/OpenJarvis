@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { Send, X } from 'lucide-react';
 import type { EpisodeClass, Proposal } from '../../lib/content-api';
-import type { StudioStatus } from '../../lib/studio-api';
+import type { EpisodeSummary, StudioStatus } from '../../lib/studio-api';
 import { Drawer } from '../shared/Drawer';
 import { shortDateTime } from '../shared/format';
 import { Chip, ExtLink, Quiet, SmallButton } from '../shared/ui';
@@ -56,14 +56,45 @@ export function sentLabel(groups: SentGroups): string {
   return ['Sent', ...parts].join(' · ');
 }
 
+/** A proposal id's key in the states map, beside the signal ids. */
+export const proposalKey = (id: string) => `proposal:${id}`;
+
+const ENDED = new Set(['rejected', 'stopped']);
+
+/** An episode's state as a queued row shows it. */
+function episodeState(episodeId: string, stage: string): SeedState {
+  if (stage === 'published') return { label: 'episode published', tone: 'success', title: 'The studio published this seed’s episode', episodeId };
+  if (ENDED.has(stage)) return { label: `episode ${humanize(stage)}`, tone: 'muted', title: 'The studio’s episode for this seed ended', episodeId };
+  return { label: `in the studio · ${humanize(stage)}`, tone: 'accent', title: 'The studio is producing this seed’s episode', episodeId };
+}
+
 /**
  * Where each queued seed sits, by Foundry signal id: the long lane's position
  * (the seedbank's thesis lane), the episode lane's position and a seed the
- * studio still holds (the studio status). Short and desk lanes publish neither.
+ * studio still holds (the studio status), and the episode it became (the
+ * episode summaries' `signalId` / `proposalId`, and `inFlight[].signalId` once
+ * the studio writes it). The more exact source wins: an episode, then in
+ * flight, then the lane queue (a requeued seed is back in its lane), then
+ * held. Short and desk lanes publish none of these.
  */
-export function seedStates(lanePositions: Record<string, number>, studio?: StudioStatus | null): Record<string, SeedState> {
+export function seedStates(
+  lanePositions: Record<string, number>,
+  studio?: StudioStatus | null,
+  episodes: EpisodeSummary[] = [],
+): Record<string, SeedState> {
   const out: Record<string, SeedState> = {};
   for (const [id, n] of Object.entries(lanePositions)) out[id] = { label: `lane position ${n}`, tone: 'accent' };
+  // A seed requeued after a stop has more than one episode: the newest stands.
+  const stamp = (e: EpisodeSummary) => e.updatedAt ?? e.since ?? '';
+  for (const e of [...episodes].sort((a, b) => stamp(a).localeCompare(stamp(b)))) {
+    if (!e.stage) continue;
+    const state = episodeState(e.episodeId, e.stage);
+    if (e.signalId) out[e.signalId] = state;
+    if (e.proposalId) out[proposalKey(e.proposalId)] = state;
+  }
+  for (const f of studio?.inFlight ?? []) {
+    if (f.signalId && f.stage) out[f.signalId] = episodeState(f.episodeId, f.stage);
+  }
   for (const lane of studio?.lanes ?? []) {
     (lane.queue ?? []).forEach((q, i) => {
       if (!q.signalId) return;
@@ -85,8 +116,9 @@ export function seedStates(lanePositions: Record<string, number>, studio?: Studi
 }
 
 export function seedStateOf(p: Proposal, states: Record<string, SeedState>): SeedState | null {
+  if (p.status !== 'queued') return null;
   const id = p.result?.signalId;
-  return p.status === 'queued' && typeof id === 'string' ? states[id] ?? null : null;
+  return (typeof id === 'string' ? states[id] : undefined) ?? states[proposalKey(p.id)] ?? null;
 }
 
 function Group({ title, count, hint, children }: { title: string; count: number; hint: string; children: ReactNode }) {

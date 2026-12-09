@@ -76,7 +76,8 @@ export interface StudioStatus {
   generatedAt: string;
   paused: Record<string, boolean>;
   lanes: StudioLane[];
-  inFlight: { episodeId: string; propertyId: string; stage: EpisodeStage | string; since: string; stoppedReason?: string }[];
+  /** `signalId` from foundry-studio v0.6.2; absent before it. */
+  inFlight: { episodeId: string; propertyId: string; stage: EpisodeStage | string; since: string; stoppedReason?: string; signalId?: string | null }[];
   spend: { month: string } & Record<string, StudioSpend | string>;
   lastRun: { at: string; ok: boolean; advanced: number; note?: string };
   /** v0.5: a paused channel's flag, first line (Hermes's 80 % pause: "date, ledger line, percent"). */
@@ -105,6 +106,9 @@ export interface EpisodeSummary {
   stoppedReason: string | null;
   /** The studio's latest note in the current stage: a wait, a refusal or a stop. */
   stageNote: string | null;
+  /** v1.37.1: the seed and the proposal the episode came from (the manifest's own keys). */
+  signalId?: string | null;
+  proposalId?: string | null;
   rewrites: number;
   /** A g0.json is written and waits for the studio's next run. */
   g0Pending: boolean;
