@@ -17,7 +17,7 @@ import {
 import { DashboardPanel } from '../Dashboard/DashboardPanel';
 import { shortDateTime } from '../shared/format';
 import { Chip, ExtIcon, ExtLink, Quiet, Segmented, SmallButton, type Tone } from '../shared/ui';
-import { PROPOSAL_STATUS, humanize, isRefusal, isSeedRefusal, laneLabel } from './format';
+import { PROPOSAL_STATUS, humanize, isPdfUrl, isRefusal, isSeedRefusal, laneLabel, pdfProblem } from './format';
 import { VideoChip, VideoFields, assetKeyProblem, beatEnabled, choiceOf, motionOf, videoAllowed, type MotionChoice } from './Video';
 
 /** The Proposals panel shows this many per tab before "Show all" (widescreen plan). */
@@ -92,6 +92,8 @@ const minutesOk = (m: number | null) => m == null || (Number.isInteger(m) && m >
 export function episodeEditProblems(form: {
   episode?: { cls: string; sources: string[]; minutes: number | null };
   tag?: { cls: string; minutes: number | null };
+  /** The proposal's links: with a tag they become the episode's sources (v1.37). */
+  links?: string[];
 }): string[] {
   const out: string[] = [];
   if (form.episode) {
@@ -101,8 +103,10 @@ export function episodeEditProblems(form: {
       out.push(`sources: 1–${EPISODE_LIMITS.sources} https links of at most ${SEED_LIMITS.url} characters`);
     }
     if (!minutesOk(form.episode.minutes)) out.push(MINUTES_PROBLEM);
+    for (const u of sources.filter(isPdfUrl)) out.push(pdfProblem('sources', u));
   }
   if (form.tag?.cls && !minutesOk(form.tag.minutes)) out.push(MINUTES_PROBLEM);
+  if (form.tag?.cls) for (const u of (form.links ?? []).filter(isPdfUrl)) out.push(pdfProblem('source_links', u));
   return out;
 }
 
@@ -308,7 +312,7 @@ export function ApproveEditor({
   const [tagMinutesText, setTagMinutesText] = useState(proposal.episode?.target_minutes != null ? String(proposal.episode.target_minutes) : '');
   const episodeForm = editEpisode ? { cls, sources: parseSourceLines(sourcesText), minutes: parseMinutes(minutesText) } : undefined;
   const tagForm = editTag ? { cls: tagCls, minutes: parseMinutes(tagMinutesText) } : undefined;
-  const episodeProblems = episodeEditProblems({ episode: episodeForm, tag: tagForm });
+  const episodeProblems = episodeEditProblems({ episode: episodeForm, tag: tagForm, links: proposal.source_links });
 
   return (
     <div
@@ -830,6 +834,36 @@ export function lanePositionOf(proposal: Proposal, positions?: Record<string, nu
   return typeof signalId === 'string' ? positions[signalId] ?? null : null;
 }
 
+/** v1.37: the two ends of a resend, each opening the other's record when it is still in the feed. */
+export function ResendLinks({ proposal, onOpenId }: { proposal: Pick<Proposal, 'resent_as' | 'resent_from'>; onOpenId?: (id: string) => void }) {
+  const ends = [
+    proposal.resent_as ? { label: 'Sent again as', id: proposal.resent_as } : null,
+    proposal.resent_from ? { label: 'Sent again from', id: proposal.resent_from } : null,
+  ].filter((e): e is { label: string; id: string } => e != null);
+  if (!ends.length) return null;
+  return (
+    <span className="flex flex-wrap gap-x-3 gap-y-0.5 text-ui-11-5" data-resend-links style={{ color: 'var(--color-text-secondary)' }}>
+      {ends.map((e) =>
+        onOpenId ? (
+          <button
+            key={e.label}
+            onClick={() => onOpenId(e.id)}
+            title={`Open ${e.id}`}
+            className="cursor-pointer underline"
+            style={{ background: 'transparent', border: 'none', padding: 0, color: 'var(--color-accent)', font: 'inherit' }}
+          >
+            {e.label} {e.id.slice(0, 8)}
+          </button>
+        ) : (
+          <span key={e.label} title={`${e.id} (not in the feed’s 30 days)`}>
+            {e.label} {e.id.slice(0, 8)}
+          </span>
+        ),
+      )}
+    </span>
+  );
+}
+
 /** A queued seed's place, as a feed reports it: a lane position, or held in the studio. */
 export interface SeedState {
   label: string;
@@ -853,6 +887,7 @@ export function DecidedItem({
   seedState,
   onOpen,
   onResend,
+  onOpenId,
 }: {
   proposal: Proposal;
   showProperty: boolean;
@@ -863,6 +898,8 @@ export function DecidedItem({
   onOpen?: () => void;
   /** "Send again", on a refused row only. */
   onResend?: () => void;
+  /** Opens another proposal's record: the other end of a resend (v1.37). */
+  onOpenId?: (id: string) => void;
 }) {
   const status = PROPOSAL_STATUS[proposal.status] ?? { label: proposal.status, tone: 'neutral' as const };
   const reasons = proposal.status === 'intake_rejected' ? proposal.result?.reasons ?? [] : [];
@@ -912,6 +949,7 @@ export function DecidedItem({
         {proposal.topic}
       </span>
       <TargetQueries queries={proposal.target_queries} />
+      <ResendLinks proposal={proposal} onOpenId={onOpenId} />
       {isWaiting(proposal) && (
         <span className="text-ui-11-5" style={{ color: 'var(--color-text-tertiary)' }}>
           Waiting for the intake: Foundry reads it at :20 past the hour. It can’t be changed from here.

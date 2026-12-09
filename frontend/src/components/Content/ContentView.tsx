@@ -195,7 +195,7 @@ export function ContentView(props: ContentViewProps) {
                 showProperty={showProperty}
                 states={states}
                 classesByProperty={episodeClassesByProperty}
-                canResend={(p) => !!seeds && isRefused(p) && draftFromProposal(p, seedbank) != null}
+                canResend={(p) => !!seeds && isRefused(p) && !p.resent_as && draftFromProposal(p, seedbank) != null}
                 onResend={(p) => {
                   const draft = draftFromProposal(p, seedbank);
                   if (draft) openComposer(draft);

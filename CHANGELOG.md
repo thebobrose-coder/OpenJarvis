@@ -1089,6 +1089,34 @@ showed no sources, and a waiting seed looked like a queued one.
   each source and its reason). Before, only the operator's approve note showed.
 - Frontend only: no new route, and nothing sent to Hermes that wasn't before.
 
+**A resend is linked and loses nothing** (contract v1.37 §6.6.1, after Hermes
+widened its seeds action). The first cut of Send again sent a plain operator
+seed: the two rows were unlinked, and the companion-episode tag, links past the
+first and a desk lane were dropped.
+
+- **The link.** Send again sends `resent_from` (the refused proposal's id).
+  Hermes links the two records and keeps the old one's rationale, evidence and
+  origin. The old row reads "Sent again as …" and the new one "Sent again from
+  …"; each opens the other's record while the feed still carries it. A proposal
+  already sent again has no Send again (Hermes refuses a second one).
+- **Links.** The composer's URL field is now **Links**, one per line, up to
+  five, on every seed. One link goes as `url`, several as `source_links`.
+- **Companion episode.** A long-form seed can carry the companion-episode tag
+  (a class and optional minutes), on a resend or a new seed. It needs at least
+  one link, since the links become the episode's sources.
+- **Desk lane.** A refused desk proposal now has Send again: the composer opens
+  on the lane of its content type with a **Desk** control, and sends the desk as
+  `lane`. The desks come from the seedbank; a new seed is never offered one.
+- **PDF sources.** The composer and the approve editor refuse a source whose
+  path ends in `.pdf` (any case, a query or fragment aside), in Hermes's words:
+  an episode's `sources`, and the links when a companion tag is set. A PDF
+  link on a piece with no episode is still allowed.
+- `POST /api/content/seeds` accepts `source_links`, `episode`, `lane` and
+  `resent_from`, shape-checked as the bridge checks them (`url` with
+  `source_links` is 400).
+- Still not carried, and the composer says so: links past five, and a short's
+  `format`.
+
 ### Changed
 
 **Upstream sync, 2026-11-30** (hq 0013; upstream `ac4feda0`, 198 commits since

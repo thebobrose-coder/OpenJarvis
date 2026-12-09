@@ -10,6 +10,7 @@ import {
   DecidedItem,
   EpisodeChips,
   OriginChip,
+  ResendLinks,
   isEpisodeProposal,
   isWaiting,
   resultNote,
@@ -136,12 +137,15 @@ export function SentDrawer({
   classes = [],
   onClose,
   onResend,
+  onOpenId,
 }: {
   proposal: Proposal;
   seedState?: SeedState | null;
   classes?: EpisodeClass[];
   onClose: () => void;
   onResend?: () => void;
+  /** Opens the other end of a resend, when it is still in the feed. */
+  onOpenId?: (id: string) => void;
 }) {
   const status = PROPOSAL_STATUS[p.status] ?? { label: p.status, tone: 'neutral' as const };
   const seedRefused = p.status === 'rejected' && isSeedRefusal(p.note);
@@ -177,6 +181,8 @@ export function SentDrawer({
       <p role="note" data-record-note className="text-ui-11-5" style={{ color: 'var(--color-text-tertiary)' }}>
         This is Hermes’s record of what was sent, not the outbox file Foundry read.
       </p>
+
+      <ResendLinks proposal={p} onOpenId={onOpenId} />
 
       {isWaiting(p) && (
         <p className="text-ui-12" style={{ color: 'var(--color-text-secondary)' }}>
@@ -272,7 +278,8 @@ export function SentDrawer({
  * The Proposals panel's second tab: every approved proposal and operator seed
  * of the feed's 30 days, grouped by where it is. Refused and waiting come
  * first; a row opens the read-only record; "Send again" is on refused rows only
- * (a waiting seed can't be withdrawn, and a queued one is Foundry's to change).
+ * (a waiting seed can't be withdrawn, and a queued one is Foundry's to change),
+ * and once: Hermes refuses a second resend of the same proposal (v1.37).
  */
 export function SentList({
   recent,
@@ -299,6 +306,11 @@ export function SentList({
   const groups = sentGroups(recent);
   const open = openId ? recent.find((p) => p.id === openId) ?? null : null;
   const resend = (p: Proposal) => (onResend && canResend?.(p) ? () => onResend(p) : undefined);
+  // The other end of a resend opens only while the feed still carries it.
+  const openOther = (p: Proposal) =>
+    [p.resent_as, p.resent_from].some((id) => id && recent.some((r) => r.id === id))
+      ? (id: string) => recent.some((r) => r.id === id) && setOpenId(id)
+      : undefined;
   const rows = (list: Proposal[], name: string) => (
     <ul className="flex flex-col gap-2" data-group={name}>
       {list.map((p) => (
@@ -309,6 +321,7 @@ export function SentList({
           seedState={seedStateOf(p, states)}
           onOpen={() => setOpenId(p.id)}
           onResend={resend(p)}
+          onOpenId={openOther(p)}
         />
       ))}
     </ul>
@@ -355,6 +368,7 @@ export function SentList({
           seedState={seedStateOf(open, states)}
           classes={classesByProperty[open.property_id] ?? []}
           onClose={() => setOpenId(null)}
+          onOpenId={openOther(open)}
           onResend={
             resend(open)
               ? () => {

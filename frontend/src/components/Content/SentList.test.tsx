@@ -4,9 +4,9 @@ import type { ContentProposals, ContentSeedbank, Proposal } from '../../lib/cont
 import type { ContentFeedStates } from '../../hooks/useContentData';
 import type { StudioStatus } from '../../lib/studio-api';
 import { ContentView, type ContentViewProps } from './ContentView';
-import { ALL_PROPERTIES } from './format';
-import { DecidedItem } from './ProposalsQueue';
-import { SeedComposer, draftFromProposal, resendNotice, seedableLanes } from './SeedComposer';
+import { ALL_PROPERTIES, isPdfUrl } from './format';
+import { DecidedItem, episodeEditProblems } from './ProposalsQueue';
+import { SeedComposer, draftFromProposal, formLinks, resendNotice, seedBody, seedProblems, seedableLanes, type SeedForm } from './SeedComposer';
 import { SentDrawer, SentList, isRefused, seedStateOf, seedStates, sentGroups, sentLabel } from './SentList';
 import { lane } from '../../test/fixtures';
 
@@ -230,75 +230,187 @@ describe('result note on a decided row', () => {
 });
 
 describe('send again', () => {
-  it('fills a draft from the refused proposal on its own lane', () => {
+  const long = seedableLanes(SEEDBANK.properties[0]).find((l) => l.lane === 'long')!;
+  const short = seedableLanes(SEEDBANK.properties[0]).find((l) => l.lane === 'short')!;
+
+  it('fills a draft from the refused proposal on its own lane, every link kept', () => {
     const d = draftFromProposal(REFUSED, SEEDBANK);
     expect(d).toMatchObject({
       property_id: 'alpha',
       lane: 'short',
       text: REFUSED.topic,
       url: 'https://example.com/a',
+      links: ['https://example.com/a', 'https://example.com/b', 'https://example.com/c'],
       pillar: 'grit',
       product: 'sample-mount',
       priority: 3,
       resend_of: REFUSED.id,
     });
     expect(d?.source_prompt_id).toBeUndefined();
-    expect(d?.notice).toContain('2 of 3 links (a seed takes one)');
-    expect(d?.notice).toContain('Hermes’s rationale and evidence');
-    expect(d?.notice).toContain('not linked');
+    expect(d?.notice).toContain('linked to the refused one');
+    expect(d?.notice).toContain('Hermes keeps its rationale, evidence and origin');
+    expect(d?.notice).not.toContain('Not carried');
   });
 
   it('carries the episode fields and drops an unknown pillar', () => {
     const d = draftFromProposal({ ...EPISODE, status: 'intake_rejected', pillar_hint: 'gone' }, SEEDBANK);
     expect(d).toMatchObject({ lane: 'episode', episode_class: 'sample-class', sources: SOURCES, minutes: 5, url: '' });
     expect(d?.pillar).toBeUndefined();
-    // The operator's own seed with one link loses nothing but the link between the rows.
-    expect(d?.notice).not.toContain('Not carried');
+    expect(d?.links).toBeUndefined();
   });
 
-  it('names a dropped companion tag', () => {
-    const long = seedableLanes(SEEDBANK.properties[0]).find((l) => l.lane === 'long')!;
-    const p = proposal(8, { lane: 'long', content_type: 'thesis', proposed_by: 'operator', source_links: [], episode: { class: 'sample-class' } });
-    expect(resendNotice(p, long)).toContain('Not carried: the companion episode tag.');
+  it('carries the companion tag on a long-form proposal', () => {
+    const p = proposal(8, { status: 'intake_rejected', lane: 'long', content_type: 'thesis', episode: { class: 'sample-class', target_minutes: 4 } });
+    expect(draftFromProposal(p, SEEDBANK)?.tag).toEqual({ cls: 'sample-class', minutes: 4 });
+    expect(draftFromProposal({ ...p, episode: { class: 'sample-class' } }, SEEDBANK)?.tag).toEqual({ cls: 'sample-class', minutes: null });
   });
 
-  it('has no draft for a desk lane, an unknown lane or an unknown property', () => {
-    expect(draftFromProposal(DESK, SEEDBANK)).toBeNull();
+  it('sends a desk proposal back to its desk, on the lane of its content type', () => {
+    const d = draftFromProposal({ ...DESK, target_queries: ['budget rig'] }, SEEDBANK);
+    expect(d).toMatchObject({ lane: 'long', desk: 'feed:sim', queries: ['budget rig'] });
+  });
+
+  it('says what is still not carried: links past five and the format', () => {
+    const six = Array.from({ length: 6 }, (_, i) => `https://example.com/${i}`);
+    const p = proposal(9, { source_links: six, format: 'sample_format' });
+    expect(resendNotice(p, short)).toContain('Not carried: 1 of 6 links (a seed takes 5); its format (sample format).');
+    expect(draftFromProposal({ ...p, status: 'intake_rejected' }, SEEDBANK)?.links).toHaveLength(5);
+    expect(resendNotice(proposal(9, { source_links: [] }), long)).not.toContain('Not carried');
+  });
+
+  it('has no draft for a feed lane that is not a desk, an unknown lane or an unknown property', () => {
+    expect(draftFromProposal({ ...DESK, lane: 'feed:other' }, SEEDBANK)).toBeNull();
+    expect(draftFromProposal({ ...DESK, content_type: 'news' }, SEEDBANK)).toBeNull();
     expect(draftFromProposal({ ...SEED_REFUSED, lane: '?' }, SEEDBANK)).toBeNull();
     expect(draftFromProposal({ ...REFUSED, property_id: 'omega' }, SEEDBANK)).toBeNull();
     expect(draftFromProposal(REFUSED, null)).toBeNull();
   });
 
-  it('opens the composer filled, with the one line about what is not carried', () => {
-    const html = renderToStaticMarkup(
-      <SeedComposer seedbank={SEEDBANK} draft={draftFromProposal(REFUSED, SEEDBANK)!} onQueue={vi.fn()} onVerify={vi.fn()} onClose={vi.fn()} />,
-    );
+  const form = (over: Partial<SeedForm> = {}): SeedForm => ({ property_id: 'alpha', text: 'Sample title', pillar: '', product: '', url: '', queries: [], priority: 2, ...over });
+
+  it('sends one link as url and several as source_links, never both', () => {
+    expect(seedBody(form({ links: ['https://example.com/a'] }), long)).toMatchObject({ url: 'https://example.com/a' });
+    const many = seedBody(form({ links: [' https://example.com/a ', 'https://example.com/b'] }), long);
+    expect(many.source_links).toEqual(['https://example.com/a', 'https://example.com/b']);
+    expect(many.url).toBeUndefined();
+    expect(seedBody(form({ url: 'https://example.com/a' }), long).url).toBe('https://example.com/a');
+    expect(formLinks(form({ links: [], url: 'https://example.com/a' }))).toEqual([]);
+  });
+
+  it('sends the tag, the desk and the resend link', () => {
+    const body = seedBody(form({ links: ['https://example.com/a'], tag: { cls: 'sample-class', minutes: 5 }, desk: 'feed:sim', resent_from: ID(1), queries: ['Budget Rig'] }), long);
+    expect(body).toMatchObject({ episode: { class: 'sample-class', target_minutes: 5 }, lane: 'feed:sim', resent_from: ID(1), target_queries: ['budget rig'] });
+    expect(seedBody(form({ tag: { cls: 'sample-class', minutes: null } }), long).episode).toEqual({ class: 'sample-class' });
+    expect(seedBody(form({ tag: { cls: '', minutes: null } }), long).episode).toBeUndefined();
+    expect(seedBody(form({ tag: { cls: 'sample-class', minutes: null } }), short).episode).toBeUndefined();
+    // No desk: an operator-only thesis takes no target queries.
+    expect(seedBody(form({ queries: ['budget rig'] }), long).target_queries).toBeUndefined();
+  });
+
+  it('stops Queue on too many links, a tag with no link, and a PDF with Hermes’s words', () => {
+    const six = Array.from({ length: 6 }, (_, i) => `https://example.com/${i}`);
+    expect(seedProblems(form({ links: six }), long, null)).toEqual(['Give at most 5 links.']);
+    expect(seedProblems(form({ links: ['http://example.com/a'] }), long, null)[0]).toContain('Each link must start https://');
+    expect(seedProblems(form({ links: [], tag: { cls: 'sample-class', minutes: null } }), long, null)[0]).toContain('needs at least one link');
+    expect(seedProblems(form({ links: ['https://example.com/a'], tag: { cls: 'sample-class', minutes: 7 } }), long, null)[0]).toContain('Companion episode minutes');
+    const pdf = 'https://example.com/report.PDF?x=1';
+    expect(seedProblems(form({ links: [pdf], tag: { cls: 'sample-class', minutes: null } }), long, null)).toEqual([`source_links: ${pdf} is a PDF; the studio reads web pages only`]);
+    // With no tag a PDF link is no episode's source: allowed.
+    expect(seedProblems(form({ links: [pdf] }), long, null)).toEqual([]);
+    const ep = seedableLanes(SEEDBANK.properties[0]).find((l) => l.lane === 'episode')!;
+    expect(seedProblems(form({ episode: { cls: 'sample-class', sources: ['https://example.com/a.pdf/'], minutes: 5 } }), ep, null)).toEqual([
+      'sources: https://example.com/a.pdf/ is a PDF; the studio reads web pages only',
+    ]);
+  });
+
+  it('tells a PDF by its path only', () => {
+    for (const u of ['https://example.com/a.pdf', 'https://example.com/a.PDF#p2', 'https://example.com/a.pdf?dl=1', 'https://example.com/a.pdf/']) expect(isPdfUrl(u)).toBe(true);
+    for (const u of ['https://example.com/a', 'https://example.com/pdf', 'https://example.com/a.pdf.html', 'https://example.com/view?file=a.pdf']) expect(isPdfUrl(u)).toBe(false);
+  });
+
+  it('refuses a PDF in the approve editor too', () => {
+    expect(episodeEditProblems({ episode: { cls: 'sample-class', sources: ['https://example.com/a.pdf'], minutes: null } })).toEqual([
+      'sources: https://example.com/a.pdf is a PDF; the studio reads web pages only',
+    ]);
+    const links = ['https://example.com/a.pdf'];
+    expect(episodeEditProblems({ tag: { cls: 'sample-class', minutes: null }, links })).toEqual(['source_links: https://example.com/a.pdf is a PDF; the studio reads web pages only']);
+    expect(episodeEditProblems({ tag: { cls: '', minutes: null }, links })).toEqual([]);
+  });
+
+  const compose = (p: Proposal) =>
+    renderToStaticMarkup(<SeedComposer seedbank={SEEDBANK} draft={draftFromProposal(p, SEEDBANK)!} onQueue={vi.fn()} onVerify={vi.fn()} onClose={vi.fn()} />);
+
+  it('opens the composer filled, with the one line and the resend link in the body', () => {
+    const html = compose(REFUSED);
     expect(html).toContain('Send again');
     expect(html).toContain('data-resend-note');
     expect(html).toContain(REFUSED.topic);
     expect(html).toContain('value="sample-mount"');
     expect(html).toContain('&quot;pillar_hint&quot;: &quot;grit&quot;');
     expect(html).toContain('&quot;priority&quot;: 3');
+    expect(html).toContain(`&quot;resent_from&quot;: &quot;${REFUSED.id}&quot;`);
+    expect(html).toContain('&quot;source_links&quot;');
+    expect(html).toContain('3 / 5');
     expect(html).not.toContain('source_prompt_id');
-    expect(html).not.toContain('resend_of');
+    expect(html).not.toContain('&quot;url&quot;');
+  });
+
+  it('shows the desk and the companion tag on a desk resend only where they apply', () => {
+    const desk = compose(DESK);
+    expect(desk).toContain('aria-label="Desk"');
+    expect(desk).toContain('&quot;lane&quot;: &quot;feed:sim&quot;');
+    expect(desk).not.toContain('aria-label="Companion episode"');
+    const tagged = compose(proposal(8, { status: 'intake_rejected', lane: 'long', content_type: 'thesis', episode: { class: 'sample-class' } }));
+    expect(tagged).toContain('aria-label="Companion episode"');
+    expect(tagged).toContain('&quot;class&quot;: &quot;sample-class&quot;');
+    expect(tagged).not.toContain('aria-label="Desk"');
+    expect(compose(REFUSED)).not.toContain('aria-label="Companion episode"');
+  });
+});
+
+describe('resend links', () => {
+  const OLD = { ...REFUSED, resent_as: ID(30) };
+  const NEW = proposal(3, { id: ID(30), status: 'submitted', proposed_by: 'operator', resent_from: REFUSED.id });
+  const list = (recent: Proposal[], over: Partial<Parameters<typeof SentList>[0]> = {}) =>
+    renderToStaticMarkup(<SentList recent={recent} showProperty={false} canResend={(p) => isRefused(p) && !p.resent_as} onResend={vi.fn()} {...over} />);
+
+  it('shows the link both ways, as buttons while both are in the feed', () => {
+    const html = list([OLD, NEW]);
+    expect(html).toContain(`Sent again as ${ID(30).slice(0, 8)}`);
+    expect(html).toContain(`Sent again from ${REFUSED.id.slice(0, 8)}`);
+    expect(html.match(/title="Open 0000/g)?.length).toBe(2);
+    // A proposal already sent again offers no second resend.
+    expect(html).not.toContain('Send again<');
+  });
+
+  it('shows plain text when the other end has left the feed', () => {
+    const html = list([OLD]);
+    expect(html).toContain(`Sent again as ${ID(30).slice(0, 8)}`);
+    expect(html).toContain('not in the feed’s 30 days');
+    expect(html).not.toContain('title="Open 0000');
+  });
+
+  it('shows the link in the drawer', () => {
+    const html = list([OLD, NEW], { initialOpen: NEW.id });
+    expect(html.split('aria-label="Sent proposal"')[1]).toContain(`Sent again from ${REFUSED.id.slice(0, 8)}`);
   });
 });
 
 describe('ContentView, the Sent tab', () => {
   const PROPOSALS: ContentProposals = { ...META, run_at: '2026-12-08T06:00:00Z', pending: [], recent_decided: ALL, thesis_prompts: [] };
-  function view(over: Partial<ContentViewProps> = {}) {
-    const s = <T,>(data: T | null) => ({ data, loading: false, error: null });
-    const feeds: ContentFeedStates = {
+  const s = <T,>(data: T | null) => ({ data, loading: false, error: null });
+  const FEEDS: ContentFeedStates = {
       content_seedbank: s(SEEDBANK),
       content_proposals: s(PROPOSALS),
       content_performance: s(null),
       content_health: s(null),
       content_winners: s(null),
-      youtube_performance: s(null),
-    };
+    youtube_performance: s(null),
+  };
+  function view(over: Partial<ContentViewProps> = {}) {
     return renderToStaticMarkup(
       <ContentView
-        feeds={feeds}
+        feeds={FEEDS}
         pending={{}}
         selectedProperty={ALL_PROPERTIES}
         onSelectProperty={vi.fn()}
@@ -322,7 +434,15 @@ describe('ContentView, the Sent tab', () => {
     const html = view();
     expect(html).toContain('Sent · 3 refused · 1 waiting');
     expect(html).toContain('held in the studio · rejected');
-    expect(html.match(/Send again</g)?.length).toBe(2);
+    // The two refused seeds and, since v1.37, the refused desk proposal.
+    expect(html.match(/Send again</g)?.length).toBe(3);
+  });
+
+  it('offers no resend on a proposal already sent again', () => {
+    const feed = { ...PROPOSALS, recent_decided: [{ ...REFUSED, resent_as: ID(30) }] };
+    const html = view({ feeds: { ...FEEDS, content_proposals: { data: feed, loading: false, error: null } } });
+    expect(html).toContain('Sent again as');
+    expect(html).not.toContain('Send again<');
   });
 
   it('offers no resend without the seed handlers', () => {

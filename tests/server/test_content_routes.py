@@ -768,6 +768,18 @@ def test_seed_over_16kb_is_413_and_never_forwarded():
         {"priority": 4},
         {"priority": True},
         {"source_prompt_id": "not-a-uuid"},
+        {"source_links": []},
+        {"source_links": ["https://example.com/a"]},  # SEED carries `url` too
+        {"url": "", "source_links": ["http://example.com/a"]},
+        {"url": "", "source_links": [f"https://example.com/{n}" for n in range(6)]},
+        {"episode": {"class": "sample-class", "extra": 1}},
+        {"episode": {"class": ""}},
+        {"episode": {"class": "sample-class", "target_minutes": 7}},
+        {"episode": "sample-class"},
+        {"lane": "feed:other"},
+        {"lane": "short"},
+        {"resent_from": "not-a-uuid"},
+        {"resent_from": 7},
     ],
 )
 def test_bad_seed_shapes_are_400_and_never_forwarded(change):
@@ -775,6 +787,56 @@ def test_bad_seed_shapes_are_400_and_never_forwarded(change):
     with patcher:
         resp = client.post("/api/content/seeds", json={**SEED, **change})
     assert resp.status_code == 400
+    assert seen == []
+
+
+def test_seed_carries_what_a_resend_needs():
+    """v1.37: several links, the companion tag, a desk lane and the resend link."""
+    body = {
+        "property_id": "alpha",
+        "content_type": "thesis",
+        "text": "Title\n\nBody",
+        "source_links": [" https://example.com/a ", "https://example.com/b"],
+        "episode": {"class": "sample-class", "target_minutes": 5},
+        "lane": "feed:sim",
+        "resent_from": UUID,
+    }
+    client, patcher, seen = _client(_minted)
+    with patcher:
+        assert client.post("/api/content/seeds", json=body).status_code == 202
+
+    assert json.loads(seen[0].content) == {
+        **body,
+        "source_links": ["https://example.com/a", "https://example.com/b"],
+    }
+
+
+def test_seed_drops_a_null_tag_and_keeps_a_tag_without_minutes():
+    base = {"property_id": "alpha", "content_type": "thesis", "text": "Body"}
+    client, patcher, seen = _client(_minted)
+    with patcher:
+        assert (
+            client.post(
+                "/api/content/seeds", json={**base, "episode": None}
+            ).status_code
+            == 202
+        )
+        tagged = {**base, "url": "https://example.com/a", "episode": {"class": "c"}}
+        assert client.post("/api/content/seeds", json=tagged).status_code == 202
+
+    assert json.loads(seen[0].content) == base
+    assert json.loads(seen[1].content) == tagged
+
+
+def test_seed_with_a_url_and_links_says_send_one():
+    client, patcher, seen = _client(_minted)
+    with patcher:
+        resp = client.post(
+            "/api/content/seeds",
+            json={**SEED, "source_links": ["https://example.com/a"]},
+        )
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "url: not together with source_links (send one)"
     assert seen == []
 
 

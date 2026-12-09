@@ -19,6 +19,15 @@ export const isRefusal = (note?: string | null) => !!note && note.trim().toLower
 /** A seed Hermes refused is `rejected` with a note saying why (v1.16). */
 export const isSeedRefusal = (note?: string | null) => !!note && note.trim().toLowerCase().startsWith('seed refused');
 
+/** Hermes's test (v1.37): the path ends in `.pdf`, any case, a query, fragment or trailing slash aside. */
+export function isPdfUrl(url: string): boolean {
+  const path = url.trim().split(/[?#]/)[0].replace(/\/+$/, '');
+  return path.toLowerCase().endsWith('.pdf');
+}
+
+/** Hermes's refusal, word for word, so the page and the note read the same. */
+export const pdfProblem = (field: 'sources' | 'source_links', url: string) => `${field}: ${url} is a PDF; the studio reads web pages only`;
+
 export const pct =(n?: number | null) => (n == null ? '—' : `${Math.round(n * 100)}%`);
 
 export const PROPOSAL_STATUS: Record<string, { label: string; tone: Tone }> = {

@@ -201,6 +201,9 @@ export interface Proposal {
   episode?: EpisodeTag | null;
   /** v1.31 (hq 0031 B1): a short's format, set by Hermes; read-only here. */
   format?: string | null;
+  /** v1.37: the refused proposal this one was sent again from, and the one a refused proposal was sent again as. */
+  resent_from?: string | null;
+  resent_as?: string | null;
 }
 
 /** A companion episode on a thesis or Expedition Debrief proposal (v2.8). */
@@ -626,12 +629,21 @@ export interface SeedBody {
   episode_class?: string;
   sources?: string[];
   target_minutes?: number;
+  // v1.37 (§6.6.1): what a proposal can carry, so a resend is faithful.
+  /** 2-5 links; one link goes as `url` (never both). */
+  source_links?: string[];
+  /** The companion-episode tag, long-form only and only with links. */
+  episode?: EpisodeTag;
+  /** A desk lane, on a resend of a desk proposal only. */
+  lane?: string;
+  /** The refused proposal this seed is sent again from. */
+  resent_from?: string;
 }
 
 /** v2.7.1: an episode runs 4-6 minutes (default 5); the v2.5 range 4-12 is closed. */
 export const EPISODE_LIMITS = { sources: 10, minMinutes: 4, maxMinutes: 6, defaultMinutes: 5 } as const;
 
-export const SEED_LIMITS = { text: 6000, url: 500, title: 120 } as const;
+export const SEED_LIMITS = { text: 6000, url: 500, title: 120, links: 5 } as const;
 /** Store handles: lowercase letters, digits and hyphens, at most 120. */
 export const HANDLE_RE = /^[a-z0-9][a-z0-9-]{0,119}$/;
 

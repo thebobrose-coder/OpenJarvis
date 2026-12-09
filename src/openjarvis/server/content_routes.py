@@ -103,8 +103,14 @@ _SEED_KEYS = frozenset(
         "episode_class",
         "sources",
         "target_minutes",
+        # v1.37 (§6.6.1): what a proposal can carry, so a resend is faithful.
+        "source_links",
+        "episode",
+        "lane",
+        "resent_from",
     }
 )
+_LINKS_MAX = 5
 # v1.17: the episode lane's fields, required there and refused on any other lane.
 EPISODE_TYPE = "episode"
 _EPISODE_KEYS = ("episode_class", "sources", "target_minutes")
@@ -326,24 +332,23 @@ def _episode_edits(body: dict | None) -> dict[str, Any]:
             body.pop("target_minutes"), allow_null=True
         )
     if "episode" in body:
-        tag = body.pop("episode")
-        if tag is None:
-            out["episode"] = None
-        elif isinstance(tag, dict) and set(tag) <= {"class", "target_minutes"}:
-            kept: dict[str, Any] = {
-                "class": _check_class(tag.get("class"), "episode.class")
-            }
-            if tag.get("target_minutes") is not None:
-                kept["target_minutes"] = _check_minutes(
-                    tag["target_minutes"], allow_null=False
-                )
-            out["episode"] = kept
-        else:
-            raise HTTPException(
-                status_code=400,
-                detail="episode: {class, target_minutes?} or null",
-            )
+        out["episode"] = _check_tag(body.pop("episode"))
     return out
+
+
+def _check_tag(tag: Any) -> dict[str, Any] | None:
+    """The companion-episode tag (v2.8): `{class, target_minutes?}`, or null."""
+    if tag is None:
+        return None
+    if not (isinstance(tag, dict) and set(tag) <= {"class", "target_minutes"}):
+        raise HTTPException(
+            status_code=400,
+            detail="episode: {class, target_minutes?} or null",
+        )
+    kept: dict[str, Any] = {"class": _check_class(tag.get("class"), "episode.class")}
+    if tag.get("target_minutes") is not None:
+        kept["target_minutes"] = _check_minutes(tag["target_minutes"], allow_null=False)
+    return kept
 
 
 def _seed_body(body: dict | None) -> dict[str, Any]:
@@ -389,6 +394,36 @@ def _seed_body(body: dict | None) -> dict[str, Any]:
         ):
             raise bad(f"url must start https:// and be at most {_URL_MAX} characters")
         seed["url"] = url
+    # v1.37: several links, the companion tag, a desk lane and the resend link.
+    # The bridge's own 400 texts; Hermes checks the lane, the class and the id.
+    links = body.get("source_links")
+    if links is not None:
+        if "url" in seed:
+            raise bad("url: not together with source_links (send one)")
+        if (
+            not isinstance(links, list)
+            or not 1 <= len(links) <= _LINKS_MAX
+            or not all(
+                isinstance(u, str)
+                and u.strip().startswith("https://")
+                and len(u.strip()) <= _URL_MAX
+                for u in links
+            )
+        ):
+            raise bad(
+                f"source_links: 1-{_LINKS_MAX} https:// URLs, each <= {_URL_MAX} "
+                "characters"
+            )
+        seed["source_links"] = [u.strip() for u in links]
+    tag = _check_tag(body.get("episode"))
+    if tag is not None:
+        seed["episode"] = tag
+    seed.update(_desk_lane({"lane": body["lane"]} if "lane" in body else None))
+    resent_from = body.get("resent_from")
+    if resent_from is not None:
+        if not (isinstance(resent_from, str) and _UUID.fullmatch(resent_from)):
+            raise bad("resent_from: a proposal's uuid")
+        seed["resent_from"] = resent_from
     seed.update(_episode(body, seed["content_type"]))
     seed.update(_targeting(body))
     # A seed has no stored values to keep or clear: the defaults are left out.

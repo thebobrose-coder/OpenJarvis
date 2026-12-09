@@ -15,8 +15,8 @@ import {
 } from '../../lib/content-api';
 import { DashboardPanel } from '../Dashboard/DashboardPanel';
 import { Chip, Segmented, SmallButton } from '../shared/ui';
-import { PROPOSAL_STATUS, humanize, isSeedRefusal, laneLabel } from './format';
-import { QueryChips, cleanQueries } from './ProposalsQueue';
+import { PROPOSAL_STATUS, humanize, isPdfUrl, isSeedRefusal, laneLabel, pdfProblem } from './format';
+import { QueryChips, cleanQueries, deskLabel, deskLanes, tagAllowed } from './ProposalsQueue';
 import { VideoFields, assetKeyProblem, beatEnabled, choiceOf, videoAllowed, type MotionChoice } from './Video';
 
 const PRIORITIES = ['1', '2', '3'] as const;
@@ -45,9 +45,15 @@ export interface SeedDraft {
   priority?: number;
   minutes?: number;
   video?: { choice: MotionChoice; beat: string; assetKey: string };
-  /** The refused proposal this draft was filled from. */
+  /** Every link (up to five); `url` is the first. */
+  links?: string[];
+  /** The companion-episode tag (long-form only). */
+  tag?: { cls: string; minutes: number | null };
+  /** A desk proposal's desk: `lane` is then the property's lane of the same content type. */
+  desk?: string;
+  /** The refused proposal this draft was filled from; sent as `resent_from`. */
   resend_of?: string;
-  /** One plain line: what a resend does not carry. */
+  /** One plain line: what a resend is, and anything it does not carry. */
   notice?: string;
 }
 
@@ -135,44 +141,60 @@ export function episodeDraftFromPrompt(prompt: ThesisPrompt, seedbank: ContentSe
 
 const httpsLinks = (p: Pick<Proposal, 'source_links'>) => (p.source_links ?? []).filter((u) => u.startsWith('https://'));
 
-/** What a resend leaves behind (a seed has fewer keys than a proposal), as one line. */
+/** The lane's shape as the tag rule reads it. */
+const tagLane = (lane: Lane, classes: EpisodeClass[]) => tagAllowed({ lane: lane.lane, content_type: lane.content_type }, classes);
+
+/**
+ * What a resend is, as one line (v1.37): Hermes links the two records and keeps
+ * the rationale, evidence and origin. The line names what still isn't carried.
+ */
 export function resendNotice(p: Proposal, lane: Lane): string {
   const dropped: string[] = [];
-  if (p.episode) dropped.push('the companion episode tag');
   const links = httpsLinks(p);
-  if (!isEpisode(lane) && links.length > 1) dropped.push(`${links.length - 1} of ${links.length} links (a seed takes one)`);
-  if (p.proposed_by !== 'operator') dropped.push('Hermes’s rationale and evidence');
-  const base = 'This goes as your own new seed with a new id; the refused one stays as it is and the two are not linked.';
+  if (!isEpisode(lane) && links.length > SEED_LIMITS.links) dropped.push(`${links.length - SEED_LIMITS.links} of ${links.length} links (a seed takes ${SEED_LIMITS.links})`);
+  if (p.format) dropped.push(`its format (${humanize(p.format)})`);
+  const base = 'This goes as a new seed with a new id, linked to the refused one; Hermes keeps its rationale, evidence and origin.';
   return dropped.length ? `${base} Not carried: ${dropped.join('; ')}.` : base;
 }
 
 /**
  * "Send again": the composer filled from a refused proposal, on the same lane.
- * Null when a seed can't target that lane (a desk lane, an unknown lane, a
- * property with no seedable lane): no button there.
+ * A desk proposal goes back to its desk (the seedbank's proposable feed lanes;
+ * the composer's lane is then the property's lane of the same content type).
+ * Null when a seed can't target that lane (any other feed lane, an unknown
+ * lane, a property with no seedable lane): no button there.
  */
 export function draftFromProposal(p: Proposal, seedbank: ContentSeedbank | null): SeedDraft | null {
-  if (p.lane.startsWith('feed:')) return null;
   const prop = seedProperties(seedbank).find((x) => x.id === p.property_id);
-  const lane = prop ? seedableLanes(prop).find((l) => l.lane === p.lane) : undefined;
-  if (!prop || !lane) return null;
+  if (!prop) return null;
+  const desk = p.lane.startsWith('feed:');
+  if (desk && !deskLanes(prop).includes(p.lane)) return null;
+  const lanes = seedableLanes(prop);
+  const lane = desk ? lanes.find((l) => !!p.content_type && l.content_type === p.content_type) : lanes.find((l) => l.lane === p.lane);
+  if (!lane) return null;
   const episode = isEpisode(lane);
+  const links = episode ? [] : httpsLinks(p).slice(0, SEED_LIMITS.links);
   const draft: SeedDraft = {
     property_id: p.property_id,
     lane: lane.lane,
     text: (p.topic ?? '').slice(0, SEED_LIMITS.text),
-    url: episode ? '' : httpsLinks(p)[0] ?? '',
+    url: links[0] ?? '',
     resend_of: p.id,
     notice: resendNotice(p, lane),
   };
+  if (links.length) draft.links = links;
+  if (desk) draft.desk = p.lane;
   if (p.pillar_hint && (prop.pillars ?? []).some((x) => x.id === p.pillar_hint)) draft.pillar = p.pillar_hint;
   if (p.product_handle) draft.product = p.product_handle;
-  if (queriesAllowed(lane) && p.target_queries?.length) draft.queries = [...p.target_queries];
+  if ((desk || queriesAllowed(lane)) && p.target_queries?.length) draft.queries = [...p.target_queries];
   if (p.priority != null) draft.priority = p.priority;
   if (episode) {
     draft.episode_class = p.episode_class ?? '';
     draft.sources = (p.sources ?? []).slice(0, EPISODE_LIMITS.sources);
     if (p.target_minutes != null) draft.minutes = p.target_minutes;
+  }
+  if (p.episode?.class && tagLane(lane, prop.episode_classes ?? [])) {
+    draft.tag = { cls: p.episode.class, minutes: p.episode.target_minutes ?? null };
   }
   if (seedVideoAllowed(prop, lane) && (p.motion != null || p.motion_brief || p.video_key)) {
     draft.video = { choice: choiceOf(p.motion), beat: p.motion_brief ?? '', assetKey: p.video_key ?? '' };
@@ -193,20 +215,43 @@ export interface SeedForm {
   video?: { choice: MotionChoice; beat: string; assetKey: string };
   /** v1.17, only on the episode lane. */
   episode?: { cls: string; sources: string[]; minutes: number };
+  // v1.37 (§6.6.1).
+  /** Every link, up to five; when given it stands in for `url`. */
+  links?: string[];
+  /** The companion-episode tag: an empty class is none; null minutes is the default. */
+  tag?: { cls: string; minutes: number | null };
+  /** A desk lane, on a resend of a desk proposal. */
+  desk?: string;
+  resent_from?: string;
 }
+
+/** The form's links: the list when the composer gives one, else the single `url`. */
+export const formLinks = (form: Pick<SeedForm, 'links' | 'url'>): string[] =>
+  (form.links ?? [form.url]).map((u) => u.trim()).filter(Boolean);
+
+const minutesOk = (m: number | null) => m == null || (Number.isInteger(m) && m >= EPISODE_LIMITS.minMinutes && m <= EPISODE_LIMITS.maxMinutes);
 
 /** The body Queue sends: only the bridge's keys, empty fields left out. */
 export function seedBody(form: SeedForm, lane: Lane): SeedBody {
   const body: SeedBody = { property_id: form.property_id, content_type: lane.content_type, text: form.text.trim() };
   if (form.pillar) body.pillar_hint = form.pillar;
   if (form.product.trim()) body.product_handle = form.product.trim();
-  if (form.url.trim() && !isEpisode(lane)) body.url = form.url.trim();
+  // One link goes as `url`, several as `source_links`: Hermes refuses both together.
+  const links = isEpisode(lane) ? [] : formLinks(form);
+  if (links.length === 1) body.url = links[0];
+  else if (links.length > 1) body.source_links = links;
+  if (form.tag?.cls && !isEpisode(lane) && !isShortForm(lane)) {
+    body.episode = { class: form.tag.cls, ...(form.tag.minutes != null ? { target_minutes: form.tag.minutes } : {}) };
+  }
+  if (form.desk) body.lane = form.desk;
+  if (form.resent_from) body.resent_from = form.resent_from;
   if (form.episode && isEpisode(lane)) {
     body.episode_class = form.episode.cls;
     body.sources = form.episode.sources.map((s) => s.trim()).filter(Boolean);
     body.target_minutes = form.episode.minutes;
   }
-  const queries = queriesAllowed(lane) ? cleanQueries(form.queries) : [];
+  // A desk seed may carry target queries; an untagged thesis takes none.
+  const queries = form.desk || queriesAllowed(lane) ? cleanQueries(form.queries) : [];
   if (queries.length) body.target_queries = queries;
   body.priority = form.priority;
   if (form.source_prompt_id) body.source_prompt_id = form.source_prompt_id;
@@ -230,9 +275,15 @@ export function seedProblems(form: SeedForm, lane: Lane | undefined, verify: Ver
   const product = form.product.trim();
   if (product && !HANDLE_RE.test(product)) out.push('Product handle: lowercase letters, digits and hyphens only.');
   if (product && verify?.state === 'not_found') out.push('That product handle is not in the store.');
-  const url = form.url.trim();
-  if (url && (!url.startsWith('https://') || url.length > SEED_LIMITS.url)) {
-    out.push(`URL must start https:// and be at most ${SEED_LIMITS.url} characters.`);
+  const links = lane && isEpisode(lane) ? [] : formLinks(form);
+  if (links.some((u) => !u.startsWith('https://') || u.length > SEED_LIMITS.url)) {
+    out.push(`${form.links ? 'Each link' : 'URL'} must start https:// and be at most ${SEED_LIMITS.url} characters.`);
+  }
+  if (links.length > SEED_LIMITS.links) out.push(`Give at most ${SEED_LIMITS.links} links.`);
+  if (form.tag?.cls) {
+    if (links.length === 0) out.push('A companion episode needs at least one link: the links become its sources.');
+    if (!minutesOk(form.tag.minutes)) out.push(`Companion episode minutes: a whole number ${EPISODE_LIMITS.minMinutes}–${EPISODE_LIMITS.maxMinutes}, or blank for the default.`);
+    for (const u of links.filter(isPdfUrl)) out.push(pdfProblem('source_links', u));
   }
   const keyProblem = form.video ? assetKeyProblem(form.video.assetKey, form.property_id) : null;
   if (keyProblem) out.push(keyProblem);
@@ -248,6 +299,7 @@ export function seedProblems(form: SeedForm, lane: Lane | undefined, verify: Ver
     if (m == null || !Number.isInteger(m) || m < EPISODE_LIMITS.minMinutes || m > EPISODE_LIMITS.maxMinutes) {
       out.push(`Target minutes: a whole number ${EPISODE_LIMITS.minMinutes}–${EPISODE_LIMITS.maxMinutes}.`);
     }
+    for (const u of sources.filter(isPdfUrl)) out.push(pdfProblem('sources', u));
   }
   return out;
 }
@@ -358,7 +410,10 @@ export function SeedComposer({
   const [pillar, setPillar] = useState(draft.pillar ?? '');
   const [product, setProduct] = useState(draft.product ?? '');
   const [verify, setVerify] = useState<VerifyResult | 'checking' | null>(initialVerify);
-  const [url, setUrl] = useState(draft.url);
+  const [linksText, setLinksText] = useState((draft.links ?? [draft.url]).filter(Boolean).join('\n'));
+  const [tagCls, setTagCls] = useState(draft.tag?.cls ?? '');
+  const [tagMinutesText, setTagMinutesText] = useState(draft.tag?.minutes != null ? String(draft.tag.minutes) : '');
+  const [desk, setDesk] = useState(draft.desk ?? '');
   const [queries, setQueries] = useState<string[]>(draft.queries ?? []);
   const [priority, setPriority] = useState(draft.priority ?? DEFAULT_PRIORITY);
   const [choice, setChoice] = useState<MotionChoice>(draft.video?.choice ?? 'default');
@@ -380,12 +435,22 @@ export function SeedComposer({
   const classes = prop?.episode_classes ?? [];
   const chosenClass = classes.find((c) => c.id === episodeClass);
   const fromPrompt = !!draft.source_prompt_id && propertyId === draft.property_id;
+  // The draft's own property and lane: the resend link and the desk hold only there.
+  const asDrafted = propertyId === draft.property_id && laneKey === draft.lane;
+  const desks = prop && draft.desk && asDrafted ? deskLanes(prop) : [];
+  const onDesk = desks.includes(desk) ? desk : '';
+  const showTag = !!lane && !onDesk && tagLane(lane, classes);
+  const tagMinutes = tagMinutesText.trim() === '' ? null : Number(tagMinutesText.trim());
   const form: SeedForm = {
     property_id: propertyId,
     text,
     pillar,
     product,
-    url,
+    url: '',
+    links: parseSources(linksText),
+    tag: showTag ? { cls: tagCls, minutes: tagMinutes } : undefined,
+    desk: onDesk || undefined,
+    resent_from: draft.resend_of && propertyId === draft.property_id ? draft.resend_of : undefined,
     queries,
     priority,
     source_prompt_id: fromPrompt ? draft.source_prompt_id : undefined,
@@ -590,21 +655,70 @@ export function SeedComposer({
             </div>
           )}
 
+          {onDesk && (
+            <div className="flex flex-col gap-1">
+              <Label>Desk</Label>
+              <Segmented ariaLabel="Desk" value={onDesk} onChange={setDesk} options={desks.map((d) => ({ value: d, label: deskLabel(d) }))} />
+            </div>
+          )}
+
           {!episode && (
             <label className="flex flex-col gap-1">
-              <Label>URL</Label>
-              <input
-                value={url}
-                onChange={(e) => setUrl(e.target.value.slice(0, SEED_LIMITS.url))}
-                placeholder="https:// source link (optional)"
-                className="rounded-md px-2 py-1 text-ui-12"
+              <span className="flex items-center justify-between gap-2">
+                <Label>Links, one https link per line (optional)</Label>
+                <span className="text-ui-10-5" style={{ color: parseSources(linksText).length > SEED_LIMITS.links ? 'var(--color-error)' : 'var(--color-text-tertiary)' }}>
+                  {parseSources(linksText).length} / {SEED_LIMITS.links}
+                </span>
+              </span>
+              <textarea
+                value={linksText}
+                onChange={(e) => setLinksText(e.target.value)}
+                rows={Math.min(SEED_LIMITS.links, Math.max(1, parseSources(linksText).length))}
+                placeholder="https:// source link"
+                aria-label="Links"
+                className="w-full rounded-md px-2 py-1 text-ui-12 resize-y"
                 style={field}
               />
             </label>
           )}
 
+          {showTag && (
+            <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2" role="group" aria-label="Companion episode">
+              <label className="flex flex-col gap-1">
+                <Label>Companion episode</Label>
+                <select value={tagCls} onChange={(e) => setTagCls(e.target.value)} className="rounded-md px-1.5 py-1 text-ui-12 cursor-pointer" style={field} aria-label="Companion episode class">
+                  <option value="">None</option>
+                  {classes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                      {c.operator_only ? ' (yours only)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {tagCls && (
+                <label className="flex flex-col gap-1">
+                  <Label>Its minutes</Label>
+                  <input
+                    value={tagMinutesText}
+                    onChange={(e) => setTagMinutesText(e.target.value.slice(0, 2))}
+                    placeholder={String(EPISODE_LIMITS.defaultMinutes)}
+                    aria-label="Companion episode minutes"
+                    className="w-20 rounded-md px-2 py-1 text-ui-12"
+                    style={field}
+                  />
+                </label>
+              )}
+              {tagCls && (
+                <span className="text-ui-11 sm:col-span-2" style={{ color: 'var(--color-text-tertiary)' }}>
+                  The links above become the episode’s sources: web pages only, no PDFs.
+                </span>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
-            {lane && queriesAllowed(lane) ? (
+            {lane && (onDesk || queriesAllowed(lane)) ? (
               <div className="flex flex-col gap-1">
                 <Label>Target queries</Label>
                 <QueryChips queries={queries} onChange={setQueries} />
