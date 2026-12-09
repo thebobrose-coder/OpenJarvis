@@ -28,6 +28,7 @@ import {
   beatMarks,
   beatVisual,
   canonPath,
+  droppedSources,
   fmtBytes,
   fmtDuration,
   fmtMinutes,
@@ -1110,6 +1111,8 @@ export function EpisodeDrawerView({
   const m = detail.manifest;
   const stage = stageInfo(m.stage);
   const atG0 = m.stage === 'awaiting-g0' && !detail.g0Pending;
+  const dropped = droppedSources(m);
+  const droppedUrls = new Set(dropped.map((d) => d.url));
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1">
@@ -1123,12 +1126,36 @@ export function EpisodeDrawerView({
         {m.topic && <span style={{ color: 'var(--color-text-secondary)' }}>{m.topic}</span>}
         {(m.sources ?? []).length > 0 && (
           <span className="flex flex-wrap gap-x-3 text-ui-11" style={{ color: 'var(--color-accent)' }}>
-            {(m.sources ?? []).map((u, i) => (
-              <ExtLink key={i} url={u}>
-                Source {i + 1}
-              </ExtLink>
-            ))}
+            {(m.sources ?? []).map((u, i) =>
+              droppedUrls.has(u) ? (
+                <span key={i} data-source-dropped style={{ color: 'var(--color-warning)' }}>
+                  <ExtLink url={u}>
+                    <s>Source {i + 1}</s> not read
+                  </ExtLink>
+                </span>
+              ) : (
+                <ExtLink key={i} url={u}>
+                  Source {i + 1}
+                </ExtLink>
+              ),
+            )}
           </span>
+        )}
+        {dropped.length > 0 && (
+          // v0.6, the operator's ruling: a dropped source is visible at G0; it never gates approve.
+          <div role="note" data-dropped-sources className="flex flex-col gap-0.5 rounded-md px-2 py-1.5 text-ui-11-5" style={{ border: '1px solid var(--color-warning)', color: 'var(--color-text-secondary)' }}>
+            <span style={{ color: 'var(--color-warning)' }}>
+              The studio could not read {dropped.length} of {(m.sources ?? []).length || dropped.length} {((m.sources ?? []).length || dropped.length) === 1 ? 'source' : 'sources'}; the script was written without {dropped.length === 1 ? 'it' : 'them'}.
+            </span>
+            <ul className="flex flex-col gap-0.5">
+              {dropped.map((d) => (
+                <li key={d.url} className="break-all">
+                  <ExtLink url={d.url}>{d.url}</ExtLink>
+                  {d.reason ? ` (${d.reason})` : ''}
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
         {(m.canonSources ?? []).length > 0 && (
           <span className="flex flex-wrap gap-x-3 text-ui-11" style={{ color: 'var(--color-text-tertiary)' }} data-canon-sources>

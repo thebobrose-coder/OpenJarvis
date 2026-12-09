@@ -17,7 +17,7 @@ import {
 import { DashboardPanel } from '../Dashboard/DashboardPanel';
 import { shortDateTime } from '../shared/format';
 import { Chip, ExtIcon, ExtLink, Quiet, Segmented, SmallButton, type Tone } from '../shared/ui';
-import { PROPOSAL_STATUS, humanize, isPdfUrl, isRefusal, isSeedRefusal, laneLabel, pdfProblem } from './format';
+import { PROPOSAL_STATUS, humanize, isPdfUrl, isRefusal, isSeedRefusal, laneLabel, pdfProblem, reasonsLine } from './format';
 import { VideoChip, VideoFields, assetKeyProblem, beatEnabled, choiceOf, motionOf, videoAllowed, type MotionChoice } from './Video';
 
 /** The Proposals panel shows this many per tab before "Show all" (widescreen plan). */
@@ -957,7 +957,7 @@ export function DecidedItem({
       )}
       {reasons.length > 0 && (
         <span className="text-ui-11-5" style={{ color: 'var(--color-error)' }}>
-          Intake reasons: {reasons.map(humanize).join(', ')}
+          {reasonsLine(reasons)}
         </span>
       )}
       {intakeNote && (

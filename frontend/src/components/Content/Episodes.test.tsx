@@ -4,7 +4,7 @@ import type { ContentSeedbank, Lane, ThesisPrompt } from '../../lib/content-api'
 import type { Claim, EpisodeDetail, EpisodeSummary, Manifest, StudioStatus } from '../../lib/studio-api';
 import { EpisodeDrawer, EpisodeDrawerView, type EpisodeActions } from './EpisodeDrawer';
 import { EpisodesPanel } from './EpisodesPanel';
-import { actionConfirm, actionOutcome, actionsFor, beatMarks, beatVisual, g0Body, g0Notes, isEpisodeId, linkProblem, nextRunAt, parseTags, publishEditable, publishProblems, scriptSections, stageNotes, untilRun } from './episodes';
+import { actionConfirm, actionOutcome, actionsFor, beatMarks, beatVisual, droppedSources, g0Body, g0Notes, isEpisodeId, linkProblem, nextRunAt, parseTags, publishEditable, publishProblems, scriptSections, stageNotes, untilRun } from './episodes';
 import {
   SeedComposer,
   episodeDraftFromPrompt,
@@ -834,5 +834,52 @@ describe('v0.5.1 Postiz stages: submitted and upload-failed', () => {
 
   it('keeps an unknown stage as plain text', () => {
     expect(view(detail({ summary: summary({ stage: 'sample-new-stage' }) }, { stage: 'sample-new-stage' }))).toContain('>sample-new-stage</span>');
+  });
+});
+
+describe('dropped sources (foundry-studio v0.6)', () => {
+  const view = (d: EpisodeDetail) => renderToStaticMarkup(<EpisodeDrawerView detail={d} loading={false} error={null} actions={ACTIONS} now={NOW} />);
+  const SOURCES = ['https://example.com/a', 'https://example.com/b', 'https://example.com/c', 'https://example.com/d'];
+  const DROPPED = [{ url: 'https://example.com/c', reason: 'application/pdf', at: '2026-12-08T05:40:00Z' }];
+  const NOTE = 'written by sample-model; dropped 1 of 4 sources: https://example.com/c (application/pdf); 1 pass; source copy: none; for G0: beat 2: too long';
+  const STAGES = [
+    { stage: 'scripted', at: '2026-12-08T05:50:00Z', ok: true, note: NOTE },
+    { stage: 'awaiting-g0', at: '2026-12-08T05:50:00Z', ok: true },
+  ];
+
+  it('names each dropped source at G0, marked not read, and leaves approve as it was', () => {
+    const plain = view(detail({}, { sources: SOURCES, stages: STAGES }));
+    const html = view(detail({}, { sources: SOURCES, stages: STAGES, droppedSources: DROPPED }));
+    expect(html).toContain('data-dropped-sources');
+    expect(html).toContain('The studio could not read 1 of 4 sources; the script was written without it.');
+    expect(html).toContain('https://example.com/c</button> (application/pdf)');
+    expect(html.match(/data-source-dropped/g)?.length).toBe(1);
+    expect(html).toContain('<s>Source 3</s> not read');
+    expect(html).toContain('Source 4');
+    // No gate: the approve control is the same with and without a dropped source.
+    const approve = (h: string) => h.match(/<button[^>]*>(?:(?!<\/button>).)*Approve(?:(?!<\/button>).)*<\/button>/g);
+    expect(approve(html)).toEqual(approve(plain));
+    expect(approve(html)?.length).toBeGreaterThan(0);
+    expect(plain).not.toContain('data-dropped-sources');
+  });
+
+  it('keeps the studio’s own line in the stage history and the G0 notes after it', () => {
+    const m = manifest({ sources: SOURCES, stages: STAGES, droppedSources: DROPPED });
+    expect(g0Notes(m)).toEqual(['beat 2: too long']);
+    expect(view(detail({}, m))).toContain('dropped 1 of 4 sources: https://example.com/c (application/pdf)');
+  });
+
+  it('shows them off G0 too, and reads a manifest that lacks the field or a reason', () => {
+    const html = view(detail({}, { stage: 'narrating', sources: SOURCES, droppedSources: [{ url: 'https://example.com/a' }, { url: 'https://example.com/b', reason: '312 characters of text' }] }));
+    expect(html).toContain('The studio could not read 2 of 4 sources; the script was written without them.');
+    expect(html).toContain('(312 characters of text)');
+    expect(droppedSources({})).toEqual([]);
+    expect(droppedSources({ droppedSources: [{ url: '' }, { url: 'https://example.com/a' }] })).toEqual([{ url: 'https://example.com/a', reason: '' }]);
+  });
+
+  it('prints a long stop reason whole', () => {
+    const reason = `sources not read: ${SOURCES.map((u) => `${u} (${'x'.repeat(150)})`).join('; ')}. 0 of 4 read, and an episode goes on with at least 3`;
+    expect(reason.length).toBeGreaterThan(500);
+    expect(view(detail({}, { stage: 'stopped', stoppedReason: reason }))).toContain('0 of 4 read, and an episode goes on with at least 3');
   });
 });

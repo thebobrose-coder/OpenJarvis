@@ -167,6 +167,13 @@ export function g0Notes(m: Pick<Manifest, 'stages'>): string[] {
     .filter(Boolean);
 }
 
+/** v0.6: the sources the studio went on without, as the manifest lists them. */
+export function droppedSources(m: Pick<Manifest, 'droppedSources'>): { url: string; reason: string }[] {
+  return (Array.isArray(m.droppedSources) ? m.droppedSources : [])
+    .filter((d) => !!d && typeof d.url === 'string' && d.url !== '')
+    .map((d) => ({ url: d.url, reason: typeof d.reason === 'string' ? d.reason : '' }));
+}
+
 /** The studio's refusals and waits since the current stage began (e.g. "G0 approve refused: …"). */
 export function stageNotes(m: Pick<Manifest, 'stages' | 'stage'>): string[] {
   const stages = m.stages ?? [];

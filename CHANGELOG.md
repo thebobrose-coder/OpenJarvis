@@ -1117,6 +1117,27 @@ first and a desk lane were dropped.
 - Still not carried, and the composer says so: links past five, and a short's
   `format`.
 
+**Unreadable sources in plain words, and dropped sources at G0**
+(`foundry-seed-proposal.md` v2.15, `foundry-studio.md` v0.6). Foundry's intake
+now reads each source the way the studio does and names two refusals apart;
+the studio goes on without a source it cannot read while three still read.
+
+- **The label.** Wherever a refused proposal shows its intake reasons (the Sent
+  list, its drawer, the composer's sent view), `sources-unreachable` reads "a
+  source could not be reached" and `sources-unreadable` reads "a source cannot
+  be read by the studio (not a web page, or too little text)". Any other code
+  still reads from its id. The intake's note, which names each URL and its
+  reason, prints under them.
+- **Read elsewhere.** The Sent drawer lists a source the intake read at
+  another URL than the one cited (`result.sourceRedirects`).
+- **Dropped sources.** The episode drawer, at G0 and after, names each source
+  in the manifest's `droppedSources` with its reason, says how many of the
+  sources were not read, and marks that source "not read" in the source links.
+  The G0 review only ever printed the part of the studio's note after "for
+  G0:", so the studio's own "dropped k of n sources" line shows in the stage
+  history, not in the review; this block is what puts it in front of the
+  operator. Approve is not gated on it.
+
 ### Changed
 
 **Upstream sync, 2026-11-30** (hq 0013; upstream `ac4feda0`, 198 commits since

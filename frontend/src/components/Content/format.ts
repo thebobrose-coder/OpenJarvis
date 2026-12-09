@@ -13,6 +13,17 @@ export function laneLabel(lane: string): string {
 
 export const humanize = (s?: string | null) => (s ? s.replace(/[_-]+/g, ' ') : '');
 
+/** The intake's reason codes that have plain words (foundry-seed-proposal.md v2.15); any other code reads from its id. */
+export const INTAKE_REASONS: Record<string, string> = {
+  'sources-unreachable': 'a source could not be reached',
+  'sources-unreadable': 'a source cannot be read by the studio (not a web page, or too little text)',
+};
+
+export const reasonLabel = (code?: string | null) => (code && INTAKE_REASONS[code]) || humanize(code);
+
+/** "Intake reasons: …", the codes in plain words. */
+export const reasonsLine = (codes: string[]) => `Intake reasons: ${codes.map(reasonLabel).join('; ')}`;
+
 /** A refused edit leaves the proposal pending with a note saying why (v1.10). */
 export const isRefusal = (note?: string | null) => !!note && note.trim().toLowerCase().startsWith('edit refused');
 

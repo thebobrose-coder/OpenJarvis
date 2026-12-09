@@ -15,7 +15,7 @@ import {
 } from '../../lib/content-api';
 import { DashboardPanel } from '../Dashboard/DashboardPanel';
 import { Chip, Segmented, SmallButton } from '../shared/ui';
-import { PROPOSAL_STATUS, humanize, isPdfUrl, isSeedRefusal, laneLabel, pdfProblem } from './format';
+import { PROPOSAL_STATUS, humanize, isPdfUrl, isSeedRefusal, laneLabel, pdfProblem, reasonsLine } from './format';
 import { QueryChips, cleanQueries, deskLabel, deskLanes, tagAllowed } from './ProposalsQueue';
 import { VideoFields, assetKeyProblem, beatEnabled, choiceOf, videoAllowed, type MotionChoice } from './Video';
 
@@ -366,7 +366,7 @@ export function SeedSent({
       )}
       {reasons.length > 0 && (
         <span className="text-ui-11-5" style={{ color: 'var(--color-error)' }}>
-          Intake reasons: {reasons.map(humanize).join(', ')}
+          {reasonsLine(reasons)}
         </span>
       )}
     </div>

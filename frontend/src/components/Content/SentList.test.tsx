@@ -4,7 +4,7 @@ import type { ContentProposals, ContentSeedbank, Proposal } from '../../lib/cont
 import type { ContentFeedStates } from '../../hooks/useContentData';
 import type { StudioStatus } from '../../lib/studio-api';
 import { ContentView, type ContentViewProps } from './ContentView';
-import { ALL_PROPERTIES, isPdfUrl } from './format';
+import { ALL_PROPERTIES, isPdfUrl, reasonLabel, reasonsLine } from './format';
 import { DecidedItem, episodeEditProblems } from './ProposalsQueue';
 import { SeedComposer, draftFromProposal, formLinks, resendNotice, seedBody, seedProblems, seedableLanes, type SeedForm } from './SeedComposer';
 import { SentDrawer, SentList, isRefused, seedStateOf, seedStates, sentGroups, sentLabel } from './SentList';
@@ -148,7 +148,7 @@ describe('SentList', () => {
 
   it('prints the intake note on a refused row and says a waiting one is read at :20', () => {
     const html = list();
-    expect(html).toContain('Intake reasons: sources unreadable');
+    expect(html).toContain('Intake reasons: a source cannot be read by the studio (not a web page, or too little text)');
     expect(html).toContain(INTAKE_NOTE);
     expect(html).toContain('Foundry reads it at :20 past the hour');
   });
@@ -197,7 +197,7 @@ describe('SentDrawer', () => {
 
   it('shows the refusal with its note, every link, and Send again when offered', () => {
     const html = drawer(REFUSED, { onResend: vi.fn() });
-    expect(html).toContain('Intake reasons: sources unreadable');
+    expect(html).toContain('Intake reasons: a source cannot be read by the studio (not a web page, or too little text)');
     expect(html).toContain(INTAKE_NOTE);
     expect(html).toContain('Links (3)');
     expect(html).toContain('https://example.com/c');
@@ -207,6 +207,34 @@ describe('SentDrawer', () => {
 
   it('says a waiting one cannot be changed', () => {
     expect(drawer(WAITING)).toContain('can’t be changed or withdrawn from here');
+  });
+});
+
+describe('intake reason labels (v2.15)', () => {
+  it('says the two source codes in plain words, side by side, and any other code from its id', () => {
+    expect(reasonLabel('sources-unreachable')).toBe('a source could not be reached');
+    expect(reasonLabel('sources-unreadable')).toContain('cannot be read by the studio');
+    expect(reasonLabel('product-not-found')).toBe('product not found');
+    expect(reasonsLine(['sources-unreachable', 'sources-unreadable'])).toBe(
+      'Intake reasons: a source could not be reached; a source cannot be read by the studio (not a web page, or too little text)',
+    );
+  });
+
+  it('shows both codes, the note and a moved source in the record', () => {
+    const NOTE = 'no usable answer from: https://example.org/x (redirect count exceeded); not a page the studio can read: https://example.org/y (application/pdf)';
+    const p = { ...REFUSED, result: { status: 'rejected', reasons: ['sources-unreachable', 'sources-unreadable'], note: NOTE, sourceRedirects: [{ url: 'https://example.org/a', finalUrl: 'https://example.org/b' }, { url: 7 }] } };
+    const html = renderToStaticMarkup(<SentDrawer proposal={p} onClose={vi.fn()} />);
+    expect(html).toContain('a source could not be reached; a source cannot be read by the studio');
+    expect(html).toContain(NOTE);
+    expect(html).toContain('https://example.org/a → https://example.org/b');
+    expect(html.match(/<li class="break-all">https:\/\/example\.org\/a/g)?.length).toBe(1);
+    const row = renderToStaticMarkup(
+      <ul>
+        <DecidedItem proposal={p} showProperty={false} />
+      </ul>,
+    );
+    expect(row).toContain('a source could not be reached; a source cannot be read by the studio');
+    expect(row).toContain(NOTE);
   });
 });
 

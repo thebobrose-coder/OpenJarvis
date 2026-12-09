@@ -5,7 +5,7 @@ import type { StudioStatus } from '../../lib/studio-api';
 import { Drawer } from '../shared/Drawer';
 import { shortDateTime } from '../shared/format';
 import { Chip, ExtLink, Quiet, SmallButton } from '../shared/ui';
-import { PROPOSAL_STATUS, humanize, isSeedRefusal, laneLabel } from './format';
+import { PROPOSAL_STATUS, humanize, isSeedRefusal, laneLabel, reasonsLine } from './format';
 import {
   DecidedItem,
   EpisodeChips,
@@ -156,6 +156,11 @@ export function SentDrawer({
   const links = p.source_links ?? [];
   const sources = p.sources ?? [];
   const video = p.motion != null || !!p.motion_brief || !!p.video_key;
+  // v2.15: a source the intake read at another URL than the one cited.
+  const redirects = (Array.isArray(result?.sourceRedirects) ? (result.sourceRedirects as unknown[]) : []).filter(
+    (r): r is { url: string; finalUrl: string } =>
+      !!r && typeof (r as { url?: unknown }).url === 'string' && typeof (r as { finalUrl?: unknown }).finalUrl === 'string',
+  );
   return (
     <Drawer open onClose={onClose} label="Sent proposal" width="wide">
       <header className="flex items-start justify-between gap-2">
@@ -192,7 +197,7 @@ export function SentDrawer({
 
       {(reasons.length > 0 || note || seedRefused) && (
         <section className="flex flex-col gap-1 rounded-lg p-3" style={{ border: '1px solid var(--color-error)' }} aria-label="Why it was refused">
-          {reasons.length > 0 && <span style={{ color: 'var(--color-error)' }}>Intake reasons: {reasons.map(humanize).join(', ')}</span>}
+          {reasons.length > 0 && <span style={{ color: 'var(--color-error)' }}>{reasonsLine(reasons)}</span>}
           {note && (
             <span data-intake-note className="whitespace-pre-wrap break-words" style={{ color: 'var(--color-text)' }}>
               {note}
@@ -249,6 +254,17 @@ export function SentDrawer({
             {[str('status') ?? '', str('decidedAt') ? shortDateTime(str('decidedAt')) : '', str('signalId') ? `signal ${str('signalId')}` : '']
               .filter(Boolean)
               .join(' · ') || 'no detail'}
+          </Field>
+        )}
+        {redirects.length > 0 && (
+          <Field label="Read elsewhere">
+            <ul className="flex flex-col gap-0.5" data-redirects>
+              {redirects.map((r) => (
+                <li key={r.url} className="break-all">
+                  {r.url} → {r.finalUrl}
+                </li>
+              ))}
+            </ul>
           </Field>
         )}
         {seedState?.episodeId && <Field label="Studio">Episode {seedState.episodeId}, on the Studio page</Field>}

@@ -233,6 +233,8 @@ export interface Manifest {
   youtubeVisibility?: 'unlisted' | 'public';
   postId?: string;
   stoppedReason?: string;
+  /** v0.6: sources the studio could not read and went on without (at least three still read). */
+  droppedSources?: { url: string; reason?: string; at?: string }[];
   /** v0.1.4: the source-copy check on the current script; absent on a draft written before it. */
   sourceCopy?: SourceCopyHit[];
   /** v0.4.5: set when a requeue freed the seed back to its lane. */
