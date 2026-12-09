@@ -17,7 +17,7 @@ import { DashboardPanel } from '../Dashboard/DashboardPanel';
 import { Chip, Segmented, SmallButton } from '../shared/ui';
 import { PROPOSAL_STATUS, humanize, isSeedRefusal, laneLabel } from './format';
 import { QueryChips, cleanQueries } from './ProposalsQueue';
-import { VideoFields, assetKeyProblem, beatEnabled, videoAllowed, type MotionChoice } from './Video';
+import { VideoFields, assetKeyProblem, beatEnabled, choiceOf, videoAllowed, type MotionChoice } from './Video';
 
 const PRIORITIES = ['1', '2', '3'] as const;
 const DEFAULT_PRIORITY = 2;
@@ -28,7 +28,7 @@ const field = {
   border: '1px solid var(--color-border)',
 } as const;
 
-/** What the composer opens with: empty ("New seed") or from a thesis prompt. */
+/** What the composer opens with: empty ("New seed"), from a thesis prompt, or from a refused proposal ("Send again"). */
 export interface SeedDraft {
   property_id: string;
   lane: string;
@@ -38,6 +38,17 @@ export interface SeedDraft {
   /** v1.17, the episode lane: the class and the sources to start from. */
   episode_class?: string;
   sources?: string[];
+  // "Send again" (v1.37): the rest of the old proposal's fields, and what the seed can't carry.
+  pillar?: string;
+  product?: string;
+  queries?: string[];
+  priority?: number;
+  minutes?: number;
+  video?: { choice: MotionChoice; beat: string; assetKey: string };
+  /** The refused proposal this draft was filled from. */
+  resend_of?: string;
+  /** One plain line: what a resend does not carry. */
+  notice?: string;
 }
 
 /** A property's lanes a seed may target: seedable or operator-only, never a feed lane. */
@@ -120,6 +131,53 @@ export function episodeDraftFromPrompt(prompt: ThesisPrompt, seedbank: ContentSe
     episode_class: cls.id,
     sources: (prompt.links ?? []).filter((u) => u.startsWith('https://')).slice(0, EPISODE_LIMITS.sources),
   };
+}
+
+const httpsLinks = (p: Pick<Proposal, 'source_links'>) => (p.source_links ?? []).filter((u) => u.startsWith('https://'));
+
+/** What a resend leaves behind (a seed has fewer keys than a proposal), as one line. */
+export function resendNotice(p: Proposal, lane: Lane): string {
+  const dropped: string[] = [];
+  if (p.episode) dropped.push('the companion episode tag');
+  const links = httpsLinks(p);
+  if (!isEpisode(lane) && links.length > 1) dropped.push(`${links.length - 1} of ${links.length} links (a seed takes one)`);
+  if (p.proposed_by !== 'operator') dropped.push('Hermes’s rationale and evidence');
+  const base = 'This goes as your own new seed with a new id; the refused one stays as it is and the two are not linked.';
+  return dropped.length ? `${base} Not carried: ${dropped.join('; ')}.` : base;
+}
+
+/**
+ * "Send again": the composer filled from a refused proposal, on the same lane.
+ * Null when a seed can't target that lane (a desk lane, an unknown lane, a
+ * property with no seedable lane): no button there.
+ */
+export function draftFromProposal(p: Proposal, seedbank: ContentSeedbank | null): SeedDraft | null {
+  if (p.lane.startsWith('feed:')) return null;
+  const prop = seedProperties(seedbank).find((x) => x.id === p.property_id);
+  const lane = prop ? seedableLanes(prop).find((l) => l.lane === p.lane) : undefined;
+  if (!prop || !lane) return null;
+  const episode = isEpisode(lane);
+  const draft: SeedDraft = {
+    property_id: p.property_id,
+    lane: lane.lane,
+    text: (p.topic ?? '').slice(0, SEED_LIMITS.text),
+    url: episode ? '' : httpsLinks(p)[0] ?? '',
+    resend_of: p.id,
+    notice: resendNotice(p, lane),
+  };
+  if (p.pillar_hint && (prop.pillars ?? []).some((x) => x.id === p.pillar_hint)) draft.pillar = p.pillar_hint;
+  if (p.product_handle) draft.product = p.product_handle;
+  if (queriesAllowed(lane) && p.target_queries?.length) draft.queries = [...p.target_queries];
+  if (p.priority != null) draft.priority = p.priority;
+  if (episode) {
+    draft.episode_class = p.episode_class ?? '';
+    draft.sources = (p.sources ?? []).slice(0, EPISODE_LIMITS.sources);
+    if (p.target_minutes != null) draft.minutes = p.target_minutes;
+  }
+  if (seedVideoAllowed(prop, lane) && (p.motion != null || p.motion_brief || p.video_key)) {
+    draft.video = { choice: choiceOf(p.motion), beat: p.motion_brief ?? '', assetKey: p.video_key ?? '' };
+  }
+  return draft;
 }
 
 export interface SeedForm {
@@ -297,18 +355,18 @@ export function SeedComposer({
   const [propertyId, setPropertyId] = useState(draft.property_id);
   const [laneKey, setLaneKey] = useState(draft.lane);
   const [text, setText] = useState(draft.text);
-  const [pillar, setPillar] = useState('');
-  const [product, setProduct] = useState('');
+  const [pillar, setPillar] = useState(draft.pillar ?? '');
+  const [product, setProduct] = useState(draft.product ?? '');
   const [verify, setVerify] = useState<VerifyResult | 'checking' | null>(initialVerify);
   const [url, setUrl] = useState(draft.url);
-  const [queries, setQueries] = useState<string[]>([]);
-  const [priority, setPriority] = useState(DEFAULT_PRIORITY);
-  const [choice, setChoice] = useState<MotionChoice>('default');
-  const [beat, setBeat] = useState('');
-  const [assetKey, setAssetKey] = useState('');
+  const [queries, setQueries] = useState<string[]>(draft.queries ?? []);
+  const [priority, setPriority] = useState(draft.priority ?? DEFAULT_PRIORITY);
+  const [choice, setChoice] = useState<MotionChoice>(draft.video?.choice ?? 'default');
+  const [beat, setBeat] = useState(draft.video?.beat ?? '');
+  const [assetKey, setAssetKey] = useState(draft.video?.assetKey ?? '');
   const [episodeClass, setEpisodeClass] = useState(draft.episode_class ?? '');
   const [sourcesText, setSourcesText] = useState((draft.sources ?? []).join('\n'));
-  const [minutes, setMinutes] = useState<number>(EPISODE_LIMITS.defaultMinutes);
+  const [minutes, setMinutes] = useState<number>(draft.minutes ?? EPISODE_LIMITS.defaultMinutes);
   const [phase, setPhase] = useState<'editing' | 'sending' | 'sent'>(initialSent ? 'sent' : 'editing');
   const [sentId, setSentId] = useState<string | null>(initialSent);
   const [error, setError] = useState<string | null>(null);
@@ -372,7 +430,7 @@ export function SeedComposer({
   return (
     <DashboardPanel
       icon={Sprout}
-      title={fromPrompt ? 'Seed this prompt' : 'New seed'}
+      title={draft.resend_of ? 'Send again' : fromPrompt ? 'Seed this prompt' : 'New seed'}
       tag={prop ? prop.id : undefined}
       size="full"
       actions={
@@ -389,6 +447,11 @@ export function SeedComposer({
         </p>
       ) : (
         <div role="group" aria-label="Compose a seed" className="flex flex-col gap-2.5">
+          {draft.notice && (
+            <p role="note" data-resend-note className="rounded-md px-2 py-1.5 text-ui-11-5" style={{ border: '1px solid var(--color-warning)', color: 'var(--color-text-secondary)' }}>
+              {draft.notice}
+            </p>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <label className="flex flex-col gap-1">
               <Label>Property</Label>

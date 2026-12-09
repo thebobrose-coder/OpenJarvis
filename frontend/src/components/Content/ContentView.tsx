@@ -9,9 +9,10 @@ import { ALL_PROPERTIES, matchesProperty } from './format';
 import { HealthStrip } from './HealthStrip';
 import { PerformancePanel } from './PerformancePanel';
 import { ProposalsQueue, deskLanes, type DeskDecision, type QueueTab } from './ProposalsQueue';
+import { SentList, isRefused, seedStates, sentGroups, sentLabel } from './SentList';
 import { SeedbankStrip } from './SeedbankStrip';
 import { Drawer } from '../shared/Drawer';
-import { SeedComposer, draftFromPrompt, emptyDraft, episodeDraftFromPrompt, promptEpisodeClass, type SeedDraft } from './SeedComposer';
+import { SeedComposer, draftFromPrompt, draftFromProposal, emptyDraft, episodeDraftFromPrompt, promptEpisodeClass, type SeedDraft } from './SeedComposer';
 import { ThesisLane } from './ThesisLane';
 import { ThesisPrompts } from './ThesisPrompts';
 import { WinnersPanel } from './WinnersPanel';
@@ -49,6 +50,10 @@ export interface ContentViewProps {
   initialComposer?: SeedDraft | null;
   /** The studio's one line in the header; the page is /studio (widescreen plan 5.2). */
   studio?: { text: string; onOpen: () => void } | null;
+  /** The studio status, for a queued episode seed's place in its lane (v1.37). */
+  studioStatus?: StudioStatus | null;
+  /** For tests: the Sent tab's drawer open on this proposal. */
+  initialSentOpen?: string | null;
 }
 
 
@@ -97,6 +102,8 @@ export function ContentView(props: ContentViewProps) {
       if (q.signal_id && q.lane_position != null) lanePositions[q.signal_id] = q.lane_position;
     }
   }
+
+  const states = seedStates(lanePositions, props.studioStatus);
 
   const pillarsByProperty: Record<string, string[]> = {};
   for (const p of [...applied.pending, ...applied.recent]) {
@@ -180,7 +187,23 @@ export function ContentView(props: ContentViewProps) {
       <div className="grid grid-cols-12 gap-4 mb-4 items-start">
         <ProposalsQueue
           pending={pending}
-          recent={recent}
+          sent={{
+            label: sentLabel(sentGroups(recent)),
+            body: (
+              <SentList
+                recent={recent}
+                showProperty={showProperty}
+                states={states}
+                classesByProperty={episodeClassesByProperty}
+                canResend={(p) => !!seeds && isRefused(p) && draftFromProposal(p, seedbank) != null}
+                onResend={(p) => {
+                  const draft = draftFromProposal(p, seedbank);
+                  if (draft) openComposer(draft);
+                }}
+                initialOpen={props.initialSentOpen}
+              />
+            ),
+          }}
           pillarsByProperty={pillarsByProperty}
           motionByProperty={motionByProperty}
           episodeClassesByProperty={episodeClassesByProperty}
@@ -196,7 +219,6 @@ export function ContentView(props: ContentViewProps) {
           size={prompts.length ? 'wide' : 'full'}
           initialTab={props.initialTab}
           speech={firstBlock(proposals?.speech)}
-          lanePositions={lanePositions}
         />
         <ThesisPrompts
           prompts={prompts}

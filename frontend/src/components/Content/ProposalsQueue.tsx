@@ -1,7 +1,7 @@
 import { SpeakButton } from '../shared/SpeakButton';
 import type { SpeechBlock } from '../../lib/voice-api';
-import { useState } from 'react';
-import { Check, ClipboardList, MessagesSquare, Pencil, Plus, X } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { Check, ClipboardList, MessagesSquare, Pencil, Plus, Send, X } from 'lucide-react';
 import type { ProposalFields } from '../../lib/desk-cards';
 import {
   EPISODE_LIMITS,
@@ -16,7 +16,7 @@ import {
 } from '../../lib/content-api';
 import { DashboardPanel } from '../Dashboard/DashboardPanel';
 import { shortDateTime } from '../shared/format';
-import { Chip, ExtIcon, ExtLink, Quiet, Segmented, SmallButton } from '../shared/ui';
+import { Chip, ExtIcon, ExtLink, Quiet, Segmented, SmallButton, type Tone } from '../shared/ui';
 import { PROPOSAL_STATUS, humanize, isRefusal, isSeedRefusal, laneLabel } from './format';
 import { VideoChip, VideoFields, assetKeyProblem, beatEnabled, choiceOf, motionOf, videoAllowed, type MotionChoice } from './Video';
 
@@ -830,24 +830,55 @@ export function lanePositionOf(proposal: Proposal, positions?: Record<string, nu
   return typeof signalId === 'string' ? positions[signalId] ?? null : null;
 }
 
+/** A queued seed's place, as a feed reports it: a lane position, or held in the studio. */
+export interface SeedState {
+  label: string;
+  tone: Tone;
+  title?: string;
+  /** A held seed's episode, on the Studio page. */
+  episodeId?: string;
+}
+
+/** The intake's own note on its result (it names each URL and its reason); not the operator's approve note. */
+export const resultNote = (p: Pick<Proposal, 'result'>): string | null =>
+  typeof p.result?.note === 'string' && p.result.note.trim() ? p.result.note.trim() : null;
+
+/** Approved, not yet read by Foundry's intake. */
+export const isWaiting = (p: Pick<Proposal, 'status'>) => p.status === 'approved' || p.status === 'submitted';
+
 export function DecidedItem({
   proposal,
   showProperty,
   lanePositions,
+  seedState,
+  onOpen,
+  onResend,
 }: {
   proposal: Proposal;
   showProperty: boolean;
   lanePositions?: Record<string, number>;
+  /** Where a queued seed sits; replaces the lane-position chip when given. */
+  seedState?: SeedState | null;
+  /** Opens the read-only record; the topic is clipped to three lines when set. */
+  onOpen?: () => void;
+  /** "Send again", on a refused row only. */
+  onResend?: () => void;
 }) {
   const status = PROPOSAL_STATUS[proposal.status] ?? { label: proposal.status, tone: 'neutral' as const };
   const reasons = proposal.status === 'intake_rejected' ? proposal.result?.reasons ?? [] : [];
-  const position = lanePositionOf(proposal, lanePositions);
+  const intakeNote = proposal.status === 'intake_rejected' ? resultNote(proposal) : null;
+  const position = seedState ? null : lanePositionOf(proposal, lanePositions);
   const refused = proposal.status === 'rejected' && isSeedRefusal(proposal.note);
   return (
-    <li className="flex flex-col gap-1 rounded-md p-2" style={{ background: 'var(--color-bg-secondary)' }}>
+    <li id={`sent-${proposal.id}`} className="flex flex-col gap-1 rounded-md p-2" style={{ background: 'var(--color-bg-secondary)' }}>
       <div className="flex flex-wrap items-center gap-1.5">
         <Chip tone={status.tone}>{refused ? 'seed refused' : status.label}</Chip>
         {position != null && <Chip tone="accent">lane position {position}</Chip>}
+        {seedState && (
+          <Chip tone={seedState.tone} title={seedState.title}>
+            {seedState.label}
+          </Chip>
+        )}
         {showProperty && <Chip tone="accent">{proposal.property_id}</Chip>}
         <OriginChip proposal={proposal} />
         <Chip>{laneLabel(proposal.lane)}</Chip>
@@ -862,12 +893,38 @@ export function DecidedItem({
         <span className="text-ui-11" style={{ color: 'var(--color-text-tertiary)' }}>
           {shortDateTime(proposal.decided_at ?? proposal.created_at)}
         </span>
+        {(onOpen || onResend) && (
+          <span className="ml-auto flex gap-1.5">
+            {onResend && (
+              <SmallButton onClick={onResend} title="Open the seed composer filled from this one; it goes as a new seed with a new id">
+                <Send size={11} /> Send again
+              </SmallButton>
+            )}
+            {onOpen && (
+              <SmallButton onClick={onOpen} title="Read what was sent">
+                Open
+              </SmallButton>
+            )}
+          </span>
+        )}
       </div>
-      <span style={{ color: 'var(--color-text)' }}>{proposal.topic}</span>
+      <span className={onOpen ? 'line-clamp-3' : undefined} style={{ color: 'var(--color-text)' }}>
+        {proposal.topic}
+      </span>
       <TargetQueries queries={proposal.target_queries} />
+      {isWaiting(proposal) && (
+        <span className="text-ui-11-5" style={{ color: 'var(--color-text-tertiary)' }}>
+          Waiting for the intake: Foundry reads it at :20 past the hour. It can’t be changed from here.
+        </span>
+      )}
       {reasons.length > 0 && (
         <span className="text-ui-11-5" style={{ color: 'var(--color-error)' }}>
           Intake reasons: {reasons.map(humanize).join(', ')}
+        </span>
+      )}
+      {intakeNote && (
+        <span role="note" data-intake-note className="text-ui-11-5 whitespace-pre-wrap break-words" style={{ color: 'var(--color-error)' }}>
+          {intakeNote}
         </span>
       )}
       {refused ? (
@@ -881,11 +938,11 @@ export function DecidedItem({
   );
 }
 
-export type QueueTab = 'pending' | 'decided';
+export type QueueTab = 'pending' | 'sent';
 
 export function ProposalsQueue({
   pending,
-  recent,
+  sent,
   pillarsByProperty,
   motionByProperty = {},
   episodeClassesByProperty = {},
@@ -899,12 +956,12 @@ export function ProposalsQueue({
   size = 'wide',
   initialTab = 'pending',
   speech = null,
-  lanePositions,
   onAskDesk,
   deskDecision = null,
 }: {
   pending: Proposal[];
-  recent: Proposal[];
+  /** The second tab: everything approved or seeded, by where it is (see SentList). */
+  sent: { label: string; body: ReactNode };
   pillarsByProperty: Record<string, string[]>;
   /** v1.14: each property's seedbank `motion`, for the Video control. */
   motionByProperty?: Record<string, PropertyMotion | null>;
@@ -922,8 +979,6 @@ export function ProposalsQueue({
   initialTab?: QueueTab;
   /** The content_proposals feed's spoken summary, if any. */
   speech?: SpeechBlock | null;
-  /** Thesis-lane positions by Foundry signal id, for queued items. */
-  lanePositions?: Record<string, number>;
   onAskDesk?: (proposal: Proposal) => void;
   deskDecision?: DeskDecision | null;
 }) {
@@ -931,7 +986,6 @@ export function ProposalsQueue({
   const [all, setAll] = useState(false);
   const newest = [...pending].sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''));
   const shownPending = all ? newest : newest.slice(0, PROPOSALS_VISIBLE);
-  const shownRecent = all ? recent : recent.slice(0, PROPOSALS_VISIBLE);
 
   return (
     <DashboardPanel
@@ -955,7 +1009,7 @@ export function ProposalsQueue({
             onChange={setTab}
             options={[
               { value: 'pending', label: `Pending (${pending.length})` },
-              { value: 'decided', label: `Recently decided (${recent.length})` },
+              { value: 'sent', label: sent.label },
             ]}
           />
           {tab === 'pending' ? (
@@ -988,21 +1042,8 @@ export function ProposalsQueue({
                 )}
               </div>
             )
-          ) : recent.length === 0 ? (
-            <Quiet>No decisions in the last 30 days.</Quiet>
           ) : (
-            <ul className="flex flex-col gap-2">
-              {shownRecent.map((p) => (
-                <DecidedItem key={p.id} proposal={p} showProperty={showProperty} lanePositions={lanePositions} />
-              ))}
-              {recent.length > PROPOSALS_VISIBLE && (
-                <li>
-                  <SmallButton onClick={() => setAll((a) => !a)} data-more>
-                    {all ? 'Show fewer' : `Show all ${recent.length}`}
-                  </SmallButton>
-                </li>
-              )}
-            </ul>
+            sent.body
           )}
         </div>
       )}

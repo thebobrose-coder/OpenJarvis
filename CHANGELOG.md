@@ -1061,6 +1061,34 @@ the Dispatch button ran with no data and came back blocked.
 - `POST /api/dispatch` and `/api/dispatch/build` answer with `data_refs` (the
   list, or null). The schema fixture is refreshed from hq's copy.
 
+**The Sent list on the Content page: find an approved proposal, read it, send a
+refused one again** (contract v1.37 §6.6.1). The Proposals panel's second tab
+was one flat list of everything decided in 30 days: a row had no way to open,
+showed no sources, and a waiting seed looked like a queued one.
+
+- **Sent.** The tab is now **Sent**, in groups: **Refused** (by Foundry's
+  intake, or a seed Hermes refused), **Waiting for the intake** (approved, not
+  read yet; it says the intake reads it at :20 past the hour and that it can't
+  be changed from here), **Queued** (folded past five), and **Rejected and
+  expired** (folded). The tab's label names the refused and waiting counts.
+- **Where a queued seed sits.** A queued row shows its long-lane position, its
+  episode-lane position, or "held in the studio" with the episode's stage,
+  joined by the intake's signal id from the seedbank and the studio status.
+  Short and desk lanes publish no position, so those rows say queued only.
+- **Open.** Each row opens a read-only drawer with everything Hermes holds for
+  it: the full text, pillar, product, every link, the numbered sources, class
+  and minutes, target queries, priority, video fields, the approval and the
+  intake's result. One line says it is Hermes's record, not the outbox file.
+- **Send again.** A refused row (and its drawer) has **Send again**: the seed
+  composer opens filled from the proposal, and Queue sends it as the operator's
+  own new seed with a new id. The old row stays as it is. The composer says in
+  one line what a seed can't carry: the companion-episode tag, links past the
+  first, and Hermes's rationale and evidence. No button on a desk-lane row or
+  on a lane a seed can't target; none on waiting, queued or rejected rows.
+- **The intake's note.** A refused row prints the result's own note (it names
+  each source and its reason). Before, only the operator's approve note showed.
+- Frontend only: no new route, and nothing sent to Hermes that wasn't before.
+
 ### Changed
 
 **Upstream sync, 2026-11-30** (hq 0013; upstream `ac4feda0`, 198 commits since

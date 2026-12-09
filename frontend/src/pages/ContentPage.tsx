@@ -109,6 +109,7 @@ export function ContentPage() {
         notice={data.notice}
         onClearNotice={data.clearNotice}
         studio={studioLine(studioStatus, () => navigate('/studio'))}
+        studioStatus={studioStatus}
       />
     </PageFrame>
   );

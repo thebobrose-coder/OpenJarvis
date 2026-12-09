@@ -141,7 +141,7 @@ describe('ContentView', () => {
     expect(html).toContain('Capped at 1 extra run a day');
     expect(html).toContain('Target 7-day runway');
     expect(html).toContain('Pending (2)');
-    expect(html).toContain('Recently decided (2)');
+    expect(html).toContain('Sent · 1 refused');
     expect(html).toContain('Sample topic about budget rigs 1');
     expect(html).toContain('Evidence (1)');
     expect(html).toContain('Sample evidence text');
@@ -177,7 +177,7 @@ describe('ContentView', () => {
   });
 
   it('shows recently decided statuses with intake reasons', () => {
-    const html = render({ initialTab: 'decided' });
+    const html = render({ initialTab: 'sent' });
     expect(html).toContain('intake rejected');
     expect(html).toContain('Intake reasons: sample reason code');
     expect(html).toContain('queued in Foundry');
@@ -185,9 +185,12 @@ describe('ContentView', () => {
   });
 
   it('moves a local decision out of the queue before the feed catches up', () => {
-    const html = render({ pending: { [ID(1)]: { action: 'reject', at: NOW, note: 'Sample reject note' } } });
-    expect(html).toContain('Pending (1)');
-    expect(html).toContain('Recently decided (3)');
+    const pending = { [ID(1)]: { action: 'reject' as const, at: NOW, note: 'Sample reject note' } };
+    expect(render({ pending })).toContain('Pending (1)');
+    expect(render({ pending, initialTab: 'sent' })).toContain('Rejected and expired (1)');
+    const approved = render({ pending: { [ID(1)]: { action: 'approve', at: NOW } }, initialTab: 'sent' });
+    expect(approved).toContain('Sent · 1 refused · 1 waiting');
+    expect(approved).toContain('Waiting for the intake (1)');
   });
 
   it('shows thesis prompts only when there are any', () => {

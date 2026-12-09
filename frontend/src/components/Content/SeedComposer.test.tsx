@@ -325,7 +325,7 @@ function view(over: Partial<ContentViewProps> = {}) {
       onQueueSeed={vi.fn()}
       onVerifyProduct={vi.fn()}
       onRunIntake={vi.fn()}
-      initialTab="decided"
+      initialTab="sent"
       {...over}
     />,
   );
