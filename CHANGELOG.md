@@ -1120,8 +1120,8 @@ first and a desk lane were dropped.
   seed the studio has taken shows "in the studio · <stage>", "episode
   published" or "episode stopped", joined from the episode summaries'
   `signalId` and `proposalId` (two keys the summary now passes from the
-  manifest) and from the studio status `inFlight[].signalId` once Foundry
-  writes it. A seed back in its lane, or held, still reads from the status.
+  manifest) and from the studio status `inFlight[].signalId` (written by the
+  studio since `foundry-studio.md` v0.6.2). A seed back in its lane, or held, still reads from the status.
 
 **Unreadable sources in plain words, and dropped sources at G0**
 (`foundry-seed-proposal.md` v2.15, `foundry-studio.md` v0.6). Foundry's intake
