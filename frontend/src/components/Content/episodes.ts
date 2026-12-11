@@ -1,7 +1,9 @@
 /** Pure helpers for the Episodes panel and drawer (foundry-studio.md). */
 import type { Tone } from '../shared/ui';
 import {
+  PLAN_LIMITS,
   PUBLISH_LIMITS,
+  RERENDER_USD,
   RUN_EVERY_MS,
   type Claim,
   type EpisodeAction,
@@ -9,6 +11,7 @@ import {
   type Manifest,
   type PlanBeat,
   type PublishFile,
+  type SceneEdit,
   type StudioStatus,
 } from '../../lib/studio-api';
 
@@ -80,7 +83,7 @@ export function actionsFor(ep: {
   return { actions, hint: WITH_PIPELINE.has(ep.stage) ? 'The pipeline has this episode: reject it at G1.' : null, disabled };
 }
 
-export const ACTION_LABEL: Record<EpisodeAction, string> = { retry: 'Retry', reject: 'Reject', requeue: 'Requeue seed', link: 'Link full episode' };
+export const ACTION_LABEL: Record<EpisodeAction, string> = { retry: 'Retry', reject: 'Reject', requeue: 'Requeue seed', link: 'Link full episode', rerender: 'Render again' };
 
 /**
  * The full episode's URL as the studio accepts it (v0.5 `EPISODE_URL_RE`): a
@@ -131,8 +134,8 @@ export function actionConfirm(action: EpisodeAction, ep: { stage: string; stoppe
 export function actionOutcome(m: Pick<Manifest, 'stages'>): { note: string; refused: boolean } | null {
   const stages = m.stages ?? [];
   const note = stages[stages.length - 1]?.note ?? '';
-  if (!/^(retried\b|operator reject at |seed requeued\b|action \w+ refused\b|episode link recorded\b|retry: \d+ failed Short)/i.test(note)) return null;
-  return { note, refused: /^action \w+ refused/i.test(note) };
+  if (!/^(retried\b|operator reject at |seed requeued\b|action \w+ (?:refused|failed)\b|episode link recorded\b|retry: \d+ failed Short|rerender: )/i.test(note)) return null;
+  return { note, refused: /^action \w+ (?:refused|failed)/i.test(note) };
 }
 
 /** When the studio's task next runs: 10 minutes after its last run, or null without one. */
@@ -162,7 +165,7 @@ export function g0Notes(m: Pick<Manifest, 'stages'>): string[] {
   if (at < 0) return [];
   return note
     .slice(at + 'for G0:'.length)
-    .split(/;\s*(?=beat\s+\d+:)/i)
+    .split(/;\s*(?=beats?\s+\d+(?:,\s*\d+)*(?::|\s+ha(?:s|ve)\b))/i)
     .map((s) => s.trim())
     .filter(Boolean);
 }
@@ -272,4 +275,81 @@ export function beatMarks(b: Pick<PlanBeat, 'visual'>): string[] {
     ...(v.motion ? ['motion'] : []),
     ...(v.overlay?.kind ? [`${v.overlay.kind} overlay`] : []),
   ];
+}
+
+/** The G0 rewrite confirm; v0.7 says so when a rewrite would replace the operator's edited visual plan. */
+export const rewriteConfirm = (planEdited: boolean) =>
+  `Ask the studio for a rewrite?${planEdited ? ' A rewrite plans the episode again and replaces your edited visual plan.' : ''}`;
+
+/** v0.7: a beat whose main scene and sub-scenes the operator may edit; the older kinds stay read-only. */
+export const sceneEditable = (b: Pick<PlanBeat, 'visual'>) => b.visual?.kind === 'scene' || b.visual?.kind === 'motion';
+
+/** v0.7: a beat that opens on a motion shot, as the studio reads it. */
+export const isMotionBeat = (b: Pick<PlanBeat, 'visual'>) => b.visual?.kind === 'motion' || b.visual?.motion === true;
+
+/** The beat's scene text as the editor's fields: the main scene and three sub-scenes, empty where the studio planned fewer. */
+export interface SceneDraft {
+  scene: string;
+  shots: string[];
+  /** A rerender's "new opening shot" tick. */
+  opener?: boolean;
+}
+
+export function sceneDraft(b: Pick<PlanBeat, 'visual'>): SceneDraft {
+  const shots = (b.visual?.shots ?? []).slice(0, PLAN_LIMITS.shots);
+  return { scene: b.visual?.scene ?? '', shots: [...shots, ...Array(PLAN_LIMITS.shots - shots.length).fill('')] };
+}
+
+/** Did the operator change the beat's text? Fields left empty on a beat with fewer sub-scenes are not a change. */
+export function sceneChanged(b: Pick<PlanBeat, 'visual'>, d: SceneDraft): boolean {
+  const was = sceneDraft(b);
+  return d.scene !== was.scene || d.shots.some((s, i) => s !== was.shots[i]);
+}
+
+/** What stops a beat's scene text from being saved or rendered, in the contract's limits. */
+export function sceneProblems(beat: number, d: SceneDraft): string[] {
+  const out: string[] = [];
+  const check = (name: string, text: string, max: number) => {
+    const t = text.trim();
+    if (!t) out.push(`Beat ${beat}: ${name} is empty.`);
+    else if (/[\r\n]/.test(t)) out.push(`Beat ${beat}: ${name} is one line.`);
+    else if (t.length > max) out.push(`Beat ${beat}: ${name} is at most ${max} characters (${t.length}).`);
+  };
+  check('the main scene', d.scene, PLAN_LIMITS.scene);
+  d.shots.forEach((s, i) => check(`sub-scene ${i + 1}`, s, PLAN_LIMITS.shot));
+  return out;
+}
+
+/** The draft as the server takes it. */
+export const sceneEdit = (beat: number, d: SceneDraft): SceneEdit => ({
+  beat,
+  scene: d.scene.trim(),
+  shots: d.shots.map((s) => s.trim()),
+  ...(d.opener ? { opener: 'new' as const } : {}),
+});
+
+const oneLine = (s: string | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
+
+/**
+ * v0.7: a motion beat's old opening shot is dropped when its main scene or
+ * its first sub-scene changed and no new one is asked for (the studio's rule,
+ * compared as it compares: spacing aside).
+ */
+export function openerDropped(b: Pick<PlanBeat, 'visual'>, d: SceneDraft): boolean {
+  if (!isMotionBeat(b) || d.opener) return false;
+  return oneLine(d.scene) !== oneLine(b.visual?.scene) || oneLine(d.shots[0]) !== oneLine(b.visual?.shots?.[0]);
+}
+
+/**
+ * v0.7: what a re-render costs before it is written: $0.12 a beat for three
+ * stills, about $0.80 for each new opening shot, and what is left under the
+ * episode's cap now (null when the manifest has no cap).
+ */
+export function rerenderCost(drafts: SceneDraft[], cloud: Manifest['cloud'] | undefined): { beats: number; openers: number; stillsUsd: number; openersUsd: number; totalUsd: number; leftUsd: number | null } {
+  const beats = drafts.length;
+  const openers = drafts.filter((d) => d.opener).length;
+  const stillsUsd = beats * RERENDER_USD.beat;
+  const openersUsd = openers * RERENDER_USD.opener;
+  const leftUsd = cloud && typeof cloud.capEpisodeUsd === 'number' ? Math.max(0, cloud.capEpisodeUsd - (cloud.spentUsd ?? 0)) : null;
+  return { beats, openers, stillsUsd, openersUsd, totalUsd: stillsUsd + openersUsd, leftUsd };
 }

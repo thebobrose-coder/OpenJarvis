@@ -6,15 +6,16 @@ keeps one folder per episode, ``<propertyId>/<episodeId>/``, holding the
 manifest, the script, the claims, the plan and the media. These routes read
 those files and write only the ones the contract gives OpenJarvis:
 
-- ``script.md`` and ``claims.json``, the operator's edit, only while the stage
-  is ``awaiting-g0``;
+- ``script.md``, ``claims.json`` and (v0.7) ``plan.json``'s main scenes and
+  sub-scenes, the operator's edit, only while the stage is ``awaiting-g0``;
 - ``g0.json``, the operator's G0 decision, only while the stage is
   ``awaiting-g0``;
 - ``publish.json`` (title, description, tags, thumbnail), only before the
   episode is submitted to G1;
 - ``action.json`` (v0.4.5), the operator's retry, reject or requeue, by the
   contract's stage rules, one at a time; v0.5 adds ``link`` (the published
-  episode's YouTube URL, which its per-beat Shorts wait for);
+  episode's YouTube URL, which its per-beat Shorts wait for) and v0.7
+  ``rerender`` (a beat's stills made again while the stage is ``assembling``);
 - the ``pause/<propertyId>`` flag file.
 
 Every write is atomic (a temp file, then rename). No route serves or writes
@@ -71,6 +72,13 @@ CLAIM_KINDS = ("fact", "lore", "canon")
 UNSOURCED = "unsourced"
 # v0.5 (F3): a canon claim cites a repo path the studio read, never a URL.
 CANON_PREFIX = "canon:"
+# v0.7: the files the G0 edit may rewrite. One version hash covers all three.
+EDIT_FILES = ("script.md", "claims.json", "plan.json")
+# v0.7: a beat's main scene and its three sub-scenes, one line each.
+SCENE_MAX = 300
+SHOT_MAX = 120
+SHOTS = 3
+SCENE_KINDS = ("scene", "motion")
 
 # publish.json, as Foundry's submit checks it (Postiz's YouTube settings).
 TITLE_MIN, TITLE_MAX = 2, 100
@@ -92,7 +100,8 @@ SUBMITTED_STAGES = frozenset(
 # v0.5.1: past G1 and waiting on Postiz's upload (the studio's AFTER_PIPELINE).
 AFTER_PIPELINE_STAGES = frozenset({"submitted", "upload-failed"})
 # action.json (foundry-studio.md v0.4.5): the operator's episode actions.
-ACTIONS = ("retry", "reject", "requeue", "link")
+ACTIONS = ("retry", "reject", "requeue", "link", "rerender")
+_ACTIONS_TEXT = "retry, reject, requeue, link or rerender"
 ACTION_NOTE_MAX = 1000
 # v0.5 (F4): the full episode's URL, as the studio's EPISODE_URL_RE has it: a
 # youtube.com watch link or a youtu.be link. A /shorts/ URL never matches.
@@ -221,9 +230,9 @@ def _since(m: dict[str, Any]) -> str | None:
 
 
 def _version(folder: Path) -> str:
-    """One hash over the two files the G0 edit may rewrite."""
+    """One hash over the files the G0 edit may rewrite."""
     h = hashlib.sha256()
-    for name in ("script.md", "claims.json"):
+    for name in EDIT_FILES:
         try:
             h.update((folder / name).read_bytes())
         except OSError:
@@ -232,12 +241,14 @@ def _version(folder: Path) -> str:
     return h.hexdigest()
 
 
-def _edited(folder: Path, m: dict[str, Any]) -> bool:
-    """Did script.md or claims.json change after the studio put it at G0?"""
+def _edited(
+    folder: Path, m: dict[str, Any], names: tuple[str, ...] = EDIT_FILES
+) -> bool:
+    """Did one of the G0 files change after the studio put it at G0?"""
     at = parse_time(_since(m)) if m.get("stage") == "awaiting-g0" else None
     if at is None:
         return False
-    for name in ("script.md", "claims.json"):
+    for name in names:
         try:
             mtime = (folder / name).stat().st_mtime
         except OSError:
@@ -510,6 +521,8 @@ def episode_doc(episode_id: str) -> dict[str, Any]:
         "media": _media(folder),
         "version": _version(folder),
         "edited": _edited(folder, m),
+        # v0.7: the visual plan itself was edited (a rewrite replaces it).
+        "planEdited": _edited(folder, m, ("plan.json",)),
         "channel": channel,
         "visibility": _visibility(root, m, channel),
         "paused": _paused(root, pid),
@@ -678,6 +691,116 @@ def put_script(episode_id: str, body: ScriptBody, request: Request):
     return {"version": _version(folder), "edited": True}
 
 
+class PlanBody(BaseModel):
+    version: str
+    beats: list[Any] = []
+
+
+def _one_line(where: str, value: Any, limit: int) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise HTTPException(status_code=400, detail=f"{where} is empty")
+    text = value.strip()
+    if "\n" in text or "\r" in text:
+        raise HTTPException(status_code=400, detail=f"{where} is one line")
+    if len(text) > limit:
+        raise HTTPException(
+            status_code=400, detail=f"{where} is at most {limit} characters"
+        )
+    return text
+
+
+def _plan_beat(plan: dict[str, Any], number: int) -> dict[str, Any] | None:
+    for b in plan.get("beats") or []:
+        if isinstance(b, dict) and b.get("beat") == number:
+            return b
+    return None
+
+
+def _check_scenes(
+    asks: list[Any], plan: Any, *, opener: bool = False
+) -> list[dict[str, Any]]:
+    """The operator's scene text for some beats (v0.7), as the contract limits
+    it: beats the plan has, of kind `scene` or `motion`, a main scene of
+    1-300 characters and exactly three sub-scenes of 1-120, one line each.
+    `opener` (a rerender only) is "new" or absent."""
+    if not isinstance(plan, dict) or not isinstance(plan.get("beats"), list):
+        raise HTTPException(status_code=409, detail="plan.json could not be read")
+    if not asks:
+        raise HTTPException(status_code=400, detail="Name at least one beat")
+    out: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for ask in asks:
+        number = ask.get("beat") if isinstance(ask, dict) else None
+        if not isinstance(number, int) or isinstance(number, bool):
+            raise HTTPException(status_code=400, detail="Each entry names its beat")
+        beat = _plan_beat(plan, number)
+        if beat is None:
+            raise HTTPException(
+                status_code=400, detail=f"Beat {number} is not in the plan"
+            )
+        if number in seen:
+            raise HTTPException(status_code=400, detail=f"Beat {number} is named twice")
+        seen.add(number)
+        visual = beat.get("visual")
+        kind = visual.get("kind") if isinstance(visual, dict) else None
+        if kind not in SCENE_KINDS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Beat {number} is a {kind} beat: only scene and motion"
+                " beats have scenes to edit",
+            )
+        scene = _one_line(f"Beat {number}: the main scene", ask.get("scene"), SCENE_MAX)
+        shots = ask.get("shots")
+        if not isinstance(shots, list) or len(shots) != SHOTS:
+            count = len(shots) if isinstance(shots, list) else 0
+            raise HTTPException(
+                status_code=400,
+                detail=f"Beat {number} needs three sub-scenes, not {count}",
+            )
+        row: dict[str, Any] = {
+            "beat": number,
+            "scene": scene,
+            "shots": [
+                _one_line(f"Beat {number}: sub-scene {i}", shot, SHOT_MAX)
+                for i, shot in enumerate(shots, 1)
+            ],
+        }
+        if opener and ask.get("opener") is not None:
+            if ask["opener"] != "new":
+                raise HTTPException(
+                    status_code=400, detail=f'Beat {number}: opener is "new" or absent'
+                )
+            row["opener"] = "new"
+        out.append(row)
+    return out
+
+
+@studio_router.put("/episodes/{episode_id}/plan")
+def put_plan(episode_id: str, body: PlanBody, request: Request):
+    """The operator's edit of the visual plan at G0 (v0.7): the main scene and
+    the three sub-scenes of the beats in the body, merged into plan.json by
+    beat number. Every other key is written back as it was read. `version` is
+    the same hash `PUT script` takes and answers."""
+    _local_only(request)
+    folder = _episode_dir(_root(), episode_id)
+    _at_g0(folder)
+    if body.version != _version(folder):
+        raise HTTPException(
+            status_code=409, detail="The episode changed since it was loaded; reload"
+        )
+    if (folder / "g0.json").is_file():
+        raise HTTPException(
+            status_code=409, detail="A G0 decision is already waiting for the studio"
+        )
+    plan = _read_json(folder / "plan.json")
+    for edit in _check_scenes(body.beats, plan):
+        visual = _plan_beat(plan, edit["beat"])["visual"]
+        visual["scene"] = edit["scene"]
+        visual["shots"] = edit["shots"]
+    _write_json(folder / "plan.json", plan)
+    return {"version": _version(folder), "edited": True}
+
+
 class G0Body(BaseModel):
     decision: str
     note: str = ""
@@ -820,6 +943,8 @@ class ActionBody(BaseModel):
     note: str = ""
     # v0.5: `link` only, the full episode's YouTube URL.
     url: str = ""
+    # v0.7: `rerender` only, each beat's full scene text, changed or not.
+    beats: list[Any] = []
 
 
 def action_refusal(action: str, m: dict[str, Any], held: bool) -> str | None:
@@ -827,6 +952,24 @@ def action_refusal(action: str, m: dict[str, Any], held: bool) -> str | None:
     the studio applies, so a stale page cannot send one it would refuse."""
     stage = str(m.get("stage") or "")
     shorts = _shorts(m)
+    # v0.7: a beat is rendered again only while the cut is being assembled.
+    if action == "rerender":
+        if stage == "assembling":
+            return None
+        if stage == "narrating":
+            return "The episode is narrating: there are no pictures to replace yet"
+        if stage == "visualizing":
+            return "The episode is visualizing: a render is running"
+        if stage == "stopped":
+            return "The episode is stopped: retry it first"
+        if stage in ENDED_STAGES or stage in AFTER_PIPELINE_STAGES:
+            return f"The episode is {stage}: its cut is past G1"
+        if stage in SUBMITTED_STAGES:
+            return (
+                f"The episode is {stage}: a scanned cut would need a new scan and"
+                " a new G1, so reject it at G1 instead"
+            )
+        return f"The episode is {stage}: the plan is edited at G0"
     # v0.5.1: an episode waiting on Postiz takes its link (a hand upload's
     # confirmation), never a retry (a second post), and a reject only once
     # Postiz reports the upload failed.
@@ -875,14 +1018,16 @@ def action_refusal(action: str, m: dict[str, Any], held: bool) -> str | None:
         if not held:
             return "This episode no longer holds its seed"
         return None
-    return "retry, reject, requeue or link"
+    return _ACTIONS_TEXT
 
 
 @studio_router.post("/episodes/{episode_id}/action")
 def post_action(episode_id: str, body: ActionBody, request: Request):
     """Write action.json: retry a stopped episode (or a published one's
     failed Shorts), reject one before the pipeline, requeue an ended one's
-    seed, or link a published episode's YouTube URL (v0.5). The studio
+    seed, link a published episode's YouTube URL (v0.5), or render some
+    beats again from the scene text sent (v0.7; the studio screens the text
+    and checks the spend, and its stage note is the answer). The studio
     consumes it on its next run (every 10 minutes, or Run studio now) and
     renames it; the outcome is the manifest's last stage note."""
     _local_only(request)
@@ -890,7 +1035,7 @@ def post_action(episode_id: str, body: ActionBody, request: Request):
     folder = _episode_dir(root, episode_id)
     m = _manifest(folder)
     if body.action not in ACTIONS:
-        raise HTTPException(status_code=400, detail="retry, reject, requeue or link")
+        raise HTTPException(status_code=400, detail=_ACTIONS_TEXT)
     url = body.url.strip()
     if body.action == "link":
         if "/shorts/" in url:
@@ -911,6 +1056,9 @@ def post_action(episode_id: str, body: ActionBody, request: Request):
     why = action_refusal(body.action, m, episode_id in _held_seeds(root))
     if why:
         raise HTTPException(status_code=400, detail=why)
+    beats = None
+    if body.action == "rerender":
+        beats = _check_scenes(body.beats, _read_json(folder / "plan.json"), opener=True)
     if (folder / "action.json").is_file():
         raise HTTPException(
             status_code=409,
@@ -919,6 +1067,8 @@ def post_action(episode_id: str, body: ActionBody, request: Request):
     doc: dict[str, Any] = {"action": body.action}
     if body.action == "link":
         doc["url"] = url
+    if beats is not None:
+        doc["beats"] = beats
     if note:
         doc["note"] = note
     doc["at"] = _iso(datetime.now(timezone.utc))

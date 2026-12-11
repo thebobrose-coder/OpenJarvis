@@ -122,8 +122,23 @@ export interface EpisodeSummary {
   shortStates?: (ShortState | string)[];
 }
 
-/** v0.5 adds `link`: the published episode's URL, which its Shorts wait for. */
-export type EpisodeAction = 'retry' | 'reject' | 'requeue' | 'link';
+/**
+ * v0.5 adds `link`: the published episode's URL, which its Shorts wait for.
+ * v0.7 adds `rerender`: some beats' stills made again while the cut is assembling.
+ */
+export type EpisodeAction = 'retry' | 'reject' | 'requeue' | 'link' | 'rerender';
+
+/**
+ * v0.7: one beat's main scene and its three sub-scenes, as the operator wants
+ * them. The plan edit at G0 and a `rerender` both carry this; `opener` is a
+ * rerender's ask for a new opening shot on a motion beat.
+ */
+export interface SceneEdit {
+  beat: number;
+  scene: string;
+  shots: string[];
+  opener?: 'new';
+}
 
 /** `action.json` (v0.4.5): consumed once per run, renamed `action.<at>.json`. */
 export interface ActionFile {
@@ -131,6 +146,8 @@ export interface ActionFile {
   note?: string;
   /** `link` only. */
   url?: string;
+  /** `rerender` only (v0.7). */
+  beats?: SceneEdit[];
   at: string;
 }
 
@@ -186,7 +203,7 @@ export interface BeatVisual {
   lines?: string[];
   timeline?: { events: { label: string; text: string }[] };
   chart?: unknown;
-  /** v0.4: one sentence for the image model, and its 2-3 framings. */
+  /** The beat's main scene, one sentence for the image model, and its sub-scenes: framings of it (three from v0.7, two or three before). */
   scene?: string;
   shots?: string[];
   /** v0.4: the beat opens on a motion shot. */
@@ -302,9 +319,11 @@ export interface EpisodeDetail {
   actionHistory: ActionFile[];
   /** `shorts` (v0.5): `beat-<n>.mp4` and `beat-<n>-card.png` by name, with sizes. */
   media: { cut: number | null; short: number | null; thumbs: string[]; shorts?: Record<string, number | null> };
-  /** Hash of script.md + claims.json, sent back with an edit. */
+  /** Hash of script.md + claims.json + plan.json (v0.7), sent back with an edit. */
   version: string;
   edited: boolean;
+  /** v0.7: the visual plan itself was edited at this G0; a rewrite replaces it. */
+  planEdited?: boolean;
   channel: StudioChannel | null;
   visibility: { visibility: 'unlisted' | 'public'; number: number | null; first: number } | null;
   paused: boolean;
@@ -319,6 +338,10 @@ export const G0_NOTE_MAX = 1000;
 export const ACTION_NOTE_MAX = 1000;
 export const MAX_REWRITES = 2;
 export const PUBLISH_LIMITS = { titleMin: 2, titleMax: 100, description: 5000, tags: 500 } as const;
+/** v0.7: a main scene, a sub-scene, and how many sub-scenes a beat has. */
+export const PLAN_LIMITS = { scene: 300, shot: 120, shots: 3 } as const;
+/** v0.7: what a re-render costs, as the contract gives it: three stills a beat, and about this for a new opening shot. */
+export const RERENDER_USD = { beat: 0.12, opener: 0.8 } as const;
 
 const json = (method: string, body: object): RequestInit => ({
   method,
@@ -358,6 +381,16 @@ export async function saveScript(
   return (await res.json()).version;
 }
 
+/**
+ * Save the operator's edit of the visual plan at G0 (v0.7): only the changed
+ * beats. Resolves to the new version hash, the same one `saveScript` takes.
+ */
+export async function savePlan(id: string, version: string, beats: SceneEdit[]): Promise<string> {
+  const res = await apiFetch(`/api/studio/episodes/${encodeURIComponent(id)}/plan`, json('PUT', { version, beats }));
+  if (!res.ok) throw await failure(res, 'Save');
+  return (await res.json()).version;
+}
+
 export interface G0Body {
   decision: 'approve' | 'rewrite' | 'reject';
   note?: string;
@@ -378,7 +411,7 @@ export async function sendG0(id: string, body: G0Body): Promise<G0File> {
  * (400) and refuses a second action while one waits (409); the studio
  * consumes the file on its next run and leaves the outcome as a stage note.
  */
-export async function sendAction(id: string, body: { action: EpisodeAction; note?: string; url?: string }): Promise<ActionFile> {
+export async function sendAction(id: string, body: { action: EpisodeAction; note?: string; url?: string; beats?: SceneEdit[] }): Promise<ActionFile> {
   const res = await apiFetch(`/api/studio/episodes/${encodeURIComponent(id)}/action`, json('POST', body));
   if (!res.ok) throw await failure(res, 'Action');
   return res.json();

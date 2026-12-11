@@ -5,6 +5,7 @@ import {
   fetchStudioStatus,
   mediaUrl,
   runStudio,
+  savePlan,
   saveScript,
   savePublish,
   sendAction,
@@ -16,6 +17,7 @@ import {
   type EpisodeSummary,
   type G0Body,
   type PublishFile,
+  type SceneEdit,
   type StudioStatus,
 } from '../lib/studio-api';
 import type { EpisodeActions } from '../components/Content/EpisodeDrawer';
@@ -44,6 +46,9 @@ export function useStudioData() {
   const openRef = useRef(openId);
   openRef.current = openId;
   const timers = useRef<number[]>([]);
+  // v0.7: one version covers the script, the claims and the plan. Each save
+  // answers the new one, which the next save sends, whichever editor it is from.
+  const versionRef = useRef<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -63,6 +68,7 @@ export function useStudioData() {
     try {
       const d = await fetchEpisode(id);
       if (openRef.current === id) {
+        versionRef.current = d.version;
         setDetail(d);
         setDetailError(null);
       }
@@ -88,6 +94,7 @@ export function useStudioData() {
       setOpenId(id);
       setOpenAction(action);
       openRef.current = id;
+      versionRef.current = null;
       setDetail(null);
       setDetailError(null);
       void loadDetail(id);
@@ -121,7 +128,15 @@ export function useStudioData() {
         onSaveScript: async (edit: { script?: string; claims?: Claim[] }) => {
           if (!detail) throw new Error('The episode is still loading.');
           try {
-            await saveScript(openId, detail.version, edit);
+            versionRef.current = await saveScript(openId, versionRef.current ?? detail.version, edit);
+          } finally {
+            refreshAll(openId);
+          }
+        },
+        onSavePlan: async (beats: SceneEdit[]) => {
+          if (!detail) throw new Error('The episode is still loading.');
+          try {
+            versionRef.current = await savePlan(openId, versionRef.current ?? detail.version, beats);
           } finally {
             refreshAll(openId);
           }
@@ -135,7 +150,7 @@ export function useStudioData() {
           await savePublish(openId, body);
           refreshAll(openId);
         },
-        onAction: async (body: { action: EpisodeAction; note?: string }) => {
+        onAction: async (body: { action: EpisodeAction; note?: string; url?: string; beats?: SceneEdit[] }) => {
           const written = await sendAction(openId, body);
           refreshAll(openId);
           return written;

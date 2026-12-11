@@ -91,7 +91,7 @@ def studio(tmp_path, monkeypatch):
     (folder / "plan.json").write_text(
         json.dumps({"beats": [{"beat": 1}, {"beat": 2}]}), encoding="utf-8"
     )
-    for name in ("script.md", "claims.json"):
+    for name in ("script.md", "claims.json", "plan.json"):
         _old(folder / name)
     (root / "status.json").write_text(
         json.dumps(
@@ -1033,3 +1033,237 @@ def test_status_carries_the_pause_flags_first_line(studio):
     doc = client.get("/api/studio/status").json()
     assert doc["paused"]["alpha"] is True
     assert doc["pauseReasons"] == {"alpha": "2026-01-20 sample-ledger-line 81%"}
+
+
+# -- the visual plan at G0 and render again (v0.7) ---------------------------
+
+PLAN = {
+    "episodeId": EID,
+    "title": "SAMPLE TITLE",
+    "shortBeat": 2,
+    "pullQuote": {"beat": 1, "text": "A sample line."},
+    "beats": [
+        {
+            "beat": 1,
+            "heading": "ONE",
+            "words": 120,
+            "visual": {
+                "kind": "motion",
+                "scene": "A sample workshop at dusk.",
+                "shots": ["wide from the door", "the bench up close", "from above"],
+                "motion": True,
+            },
+            "sound": "room tone",
+            "claimIds": ["c1"],
+        },
+        {
+            "beat": 2,
+            "heading": "TWO",
+            "visual": {
+                "kind": "scene",
+                "scene": "A sample road at noon.",
+                "shots": ["wide", "the verge"],
+                "motion": False,
+                "overlay": {"kind": "chart", "chart": {"rows": [1, 2.5]}},
+            },
+        },
+        {"beat": 3, "heading": "THREE", "visual": {"kind": "chart", "chart": {}}},
+    ],
+    "salesLine": "kept as read",
+}
+SHOTS = ["a new wide", "a new close", "a new high angle"]
+
+
+def _plan(folder: Path) -> None:
+    (folder / "plan.json").write_text(json.dumps(PLAN), encoding="utf-8")
+    _old(folder / "plan.json")
+
+
+def _put_plan(client, beats, version=None):
+    return client.put(
+        f"/api/studio/episodes/{EID}/plan",
+        json={"version": version or _version(client), "beats": beats},
+    )
+
+
+def test_a_plan_edit_changes_only_the_scene_and_the_sub_scenes(studio):
+    _plan(studio)
+    client = _client()
+    before = client.get(f"/api/studio/episodes/{EID}").json()
+    assert before["edited"] is False and before["planEdited"] is False
+    resp = _put_plan(
+        client,
+        [{"beat": 2, "scene": "  An edited road at dawn. ", "shots": SHOTS}],
+        before["version"],
+    )
+    assert resp.status_code == 200
+    assert resp.json()["edited"] is True
+    assert resp.json()["version"] != before["version"]
+    saved = json.loads((studio / "plan.json").read_text(encoding="utf-8"))
+    want = json.loads(json.dumps(PLAN))
+    want["beats"][1]["visual"]["scene"] = "An edited road at dawn."
+    want["beats"][1]["visual"]["shots"] = SHOTS
+    assert saved == want
+    # Every key stays where the studio put it.
+    assert list(saved) == list(PLAN)
+    assert list(saved["beats"][1]["visual"]) == list(PLAN["beats"][1]["visual"])
+    assert not list(studio.glob(".*.tmp"))
+    after = client.get(f"/api/studio/episodes/{EID}").json()
+    assert after["edited"] is True and after["planEdited"] is True
+    assert after["version"] == resp.json()["version"]
+
+
+def test_one_version_carries_from_the_plan_editor_to_the_script_editor(studio):
+    _plan(studio)
+    client = _client()
+    first = _version(client)
+    edit = [{"beat": 1, "scene": "An edited workshop.", "shots": SHOTS}]
+    second = _put_plan(client, edit, first).json()["version"]
+    stale = client.put(
+        f"/api/studio/episodes/{EID}/script", json={"version": first, "script": "x"}
+    )
+    assert stale.status_code == 409
+    saved = client.put(
+        f"/api/studio/episodes/{EID}/script",
+        json={"version": second, "script": SCRIPT + "more\n"},
+    )
+    assert saved.status_code == 200
+    # ... and back: the plan editor's old version is stale after a script save.
+    assert _put_plan(client, edit, second).status_code == 409
+    assert _put_plan(client, edit, saved.json()["version"]).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "beat,why",
+    [
+        ({"beat": 9, "scene": "s", "shots": SHOTS}, "Beat 9 is not in the plan"),
+        ({"beat": 3, "scene": "s", "shots": SHOTS}, "only scene and motion"),
+        ({"beat": 2, "scene": "  ", "shots": SHOTS}, "the main scene is empty"),
+        ({"beat": 2, "scene": "s", "shots": SHOTS[:2]}, "three sub-scenes, not 2"),
+        ({"beat": 2, "scene": "s", "shots": [*SHOTS, "d"]}, "sub-scenes, not 4"),
+        ({"beat": 2, "scene": "s", "shots": ["a", "", "c"]}, "sub-scene 2 is empty"),
+        ({"beat": 2, "scene": "a\nb", "shots": SHOTS}, "main scene is one line"),
+        ({"beat": 2, "scene": "s", "shots": ["a", "b", "c\rd"]}, "3 is one line"),
+        ({"beat": 2, "scene": "x" * 301, "shots": SHOTS}, "at most 300"),
+        ({"beat": 2, "scene": "s", "shots": ["a", "x" * 121, "c"]}, "at most 120"),
+        ({"scene": "s", "shots": SHOTS}, "names its beat"),
+    ],
+)
+def test_a_bad_plan_edit_is_400_in_plain_words(studio, beat, why):
+    _plan(studio)
+    resp = _put_plan(_client(), [beat])
+    assert resp.status_code == 400 and why in resp.json()["detail"]
+    assert json.loads((studio / "plan.json").read_text(encoding="utf-8")) == PLAN
+
+
+def test_a_plan_edit_needs_a_beat_and_never_names_one_twice(studio):
+    _plan(studio)
+    client = _client()
+    assert _put_plan(client, []).status_code == 400
+    one = {"beat": 1, "scene": "s", "shots": SHOTS}
+    resp = _put_plan(client, [one, one])
+    assert resp.status_code == 400 and "named twice" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("stage", ["scripted", "narrating", "assembling", "at-g1"])
+def test_a_plan_edit_only_at_g0(studio, stage):
+    _plan(studio)
+    client = _client()
+    version = _version(client)
+    _set_stage(studio, stage)
+    resp = _put_plan(client, [{"beat": 1, "scene": "s", "shots": SHOTS}], version)
+    assert resp.status_code == 409
+    assert json.loads((studio / "plan.json").read_text(encoding="utf-8")) == PLAN
+
+
+def test_a_plan_edit_waits_behind_a_g0_decision_and_a_stale_version(studio):
+    _plan(studio)
+    client = _client()
+    edit = [{"beat": 1, "scene": "s", "shots": SHOTS}]
+    assert _put_plan(client, edit, "0" * 64).status_code == 409
+    (studio / "g0.json").write_text("{}", encoding="utf-8")
+    resp = _put_plan(client, edit)
+    assert resp.status_code == 409 and "already waiting" in resp.json()["detail"]
+    assert json.loads((studio / "plan.json").read_text(encoding="utf-8")) == PLAN
+
+
+def test_a_plan_edit_marks_the_g0_decision_edited(studio):
+    _plan(studio)
+    client = _client()
+    _put_plan(client, [{"beat": 1, "scene": "An edited workshop.", "shots": SHOTS}])
+    resp = _g0(client, decision="approve", claimsChecked=["c1", "c2"])
+    assert resp.status_code == 200 and resp.json()["edited"] is True
+
+
+def test_rerender_writes_the_beats_at_assembling(studio):
+    _plan(studio)
+    _set_stage(studio, "assembling")
+    beats = [
+        {"beat": 1, "scene": " A new workshop. ", "shots": SHOTS, "opener": "new"},
+        {"beat": 2, "scene": "A sample road at noon.", "shots": SHOTS},
+    ]
+    resp = _action(_client(), action="rerender", beats=beats, note="second try")
+    assert resp.status_code == 200
+    doc = json.loads((studio / "action.json").read_text(encoding="utf-8"))
+    assert list(doc) == ["action", "beats", "note", "at"]
+    assert doc["beats"] == [
+        {"beat": 1, "scene": "A new workshop.", "shots": SHOTS, "opener": "new"},
+        {"beat": 2, "scene": "A sample road at noon.", "shots": SHOTS},
+    ]
+    # plan.json stays the studio's after G0.
+    assert json.loads((studio / "plan.json").read_text(encoding="utf-8")) == PLAN
+    summary = _client().get(f"/api/studio/episodes/{EID}").json()["summary"]
+    assert summary["actionPending"]["action"] == "rerender"
+
+
+@pytest.mark.parametrize(
+    "stage,why",
+    [
+        ("awaiting-g0", "edited at G0"),
+        ("scripted", "edited at G0"),
+        ("narrating", "no pictures to replace yet"),
+        ("visualizing", "a render is running"),
+        ("stopped", "retry it first"),
+        ("scanning", "reject it at G1 instead"),
+        ("at-g1", "reject it at G1 instead"),
+        ("submitted", "past G1"),
+        ("published", "past G1"),
+        ("rejected", "past G1"),
+    ],
+)
+def test_rerender_only_at_assembling(studio, stage, why):
+    _plan(studio)
+    _set_stage(studio, stage)
+    resp = _action(
+        _client(),
+        action="rerender",
+        beats=[{"beat": 1, "scene": "s", "shots": SHOTS}],
+    )
+    assert resp.status_code == 400 and why in resp.json()["detail"]
+    assert not (studio / "action.json").exists()
+
+
+@pytest.mark.parametrize(
+    "beats,why",
+    [
+        ([], "at least one beat"),
+        ([{"beat": 3, "scene": "s", "shots": SHOTS}], "only scene and motion"),
+        ([{"beat": 2, "scene": "s", "shots": SHOTS[:2]}], "three sub-scenes"),
+        ([{"beat": 2, "scene": "s", "shots": SHOTS, "opener": "old"}], "opener"),
+    ],
+)
+def test_rerender_holds_the_plan_edits_limits(studio, beats, why):
+    _plan(studio)
+    _set_stage(studio, "assembling")
+    resp = _action(_client(), action="rerender", beats=beats)
+    assert resp.status_code == 400 and why in resp.json()["detail"]
+    assert not (studio / "action.json").exists()
+
+
+def test_rerender_waits_behind_another_action(studio):
+    _plan(studio)
+    _set_stage(studio, "assembling")
+    client = _client()
+    beats = [{"beat": 2, "scene": "A sample road at noon.", "shots": SHOTS}]
+    assert _action(client, action="rerender", beats=beats).status_code == 200
+    assert _action(client, action="rerender", beats=beats).status_code == 409

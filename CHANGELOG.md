@@ -1144,6 +1144,41 @@ the studio goes on without a source it cannot read while three still read.
   history, not in the review; this block is what puts it in front of the
   operator. Approve is not gated on it.
 
+**The operator edits the visual plan at G0, and renders a beat again**
+(`foundry-studio.md` v0.7). Each `scene` or `motion` beat has a main scene and
+three sub-scenes, each a framing of it; the first sub-scene is the beat's
+opening picture.
+
+- **The edit at G0.** The G0 review's Visual plan has **Edit scenes** on each
+  such beat: one field for the main scene (300 characters) and three for the
+  sub-scenes (120 each), one line each. A beat the studio left with fewer
+  shows empty fields; saving that beat needs all three. Only the changed
+  beats are sent (`PUT /api/studio/episodes/{id}/plan`), merged into
+  `plan.json` by beat number with every other key written back as read. A
+  beat of an older kind stays read-only, and so does the table at every stage
+  after G0. Approve, Rewrite and Reject wait while a scene edit is unsaved.
+- **One version.** The version hash and `edited` now cover `plan.json` beside
+  `script.md` and `claims.json`. Each save answers the new version and the
+  page carries it to the next save, from either editor. The detail adds
+  `planEdited`.
+- **Rewrite.** The rewrite confirm says a rewrite plans the episode again and
+  replaces the edited visual plan, when the plan was edited.
+- **Render again.** While an episode is `assembling`, the Visual plan has
+  **Render again** on each such beat, with the same fields prefilled.
+  Unchanged text asks for the same scene again. Every opened beat goes in one
+  `rerender` action (`POST …/action` with `beats`; `assembling` only, the
+  same limits, 409 while another action waits). A motion beat has a "new
+  opening shot" tick when the episode's motion is on.
+- **The cost first.** The confirm shows $0.12 a beat, about $0.80 for each new
+  opening shot, the total and what is left under the episode's cap. It says
+  when an old opening shot is dropped, that the cut and the thumbnails are
+  made again, and that the window closes once the publish form is saved.
+- **The answer.** The studio screens the text and checks the spend; its stage
+  note (`rerender: …`, a wait on a new opener, a refusal or a failure) reads
+  back in the action bar, as for the other actions.
+- The G0 notes now split the studio's "beats 3, 6 have fewer than three
+  sub-scenes" and "beat 4 has no main scene" lines into their own bullets.
+
 ### Changed
 
 **Upstream sync, 2026-11-30** (hq 0013; upstream `ac4feda0`, 198 commits since

@@ -1,10 +1,10 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { ContentSeedbank, Lane, ThesisPrompt } from '../../lib/content-api';
-import type { Claim, EpisodeDetail, EpisodeSummary, Manifest, StudioStatus } from '../../lib/studio-api';
-import { EpisodeDrawer, EpisodeDrawerView, type EpisodeActions } from './EpisodeDrawer';
+import type { Claim, EpisodeDetail, EpisodeSummary, Manifest, Plan, StudioStatus } from '../../lib/studio-api';
+import { EpisodeDrawer, EpisodeDrawerView, ScenePlan, type EpisodeActions } from './EpisodeDrawer';
 import { EpisodesPanel } from './EpisodesPanel';
-import { actionConfirm, actionOutcome, actionsFor, beatMarks, beatVisual, droppedSources, g0Body, g0Notes, isEpisodeId, linkProblem, nextRunAt, parseTags, publishEditable, publishProblems, scriptSections, stageNotes, untilRun } from './episodes';
+import { actionConfirm, actionOutcome, actionsFor, beatMarks, beatVisual, droppedSources, g0Body, g0Notes, isEpisodeId, linkProblem, nextRunAt, openerDropped, parseTags, publishEditable, publishProblems, rerenderCost, rewriteConfirm, sceneChanged, sceneDraft, sceneEdit, sceneProblems, scriptSections, stageNotes, untilRun } from './episodes';
 import {
   SeedComposer,
   episodeDraftFromPrompt,
@@ -110,6 +110,7 @@ function detail(over: Partial<EpisodeDetail> = {}, m: Partial<Manifest> = {}): E
 
 const ACTIONS: EpisodeActions = {
   onSaveScript: vi.fn(async () => undefined),
+  onSavePlan: vi.fn(async () => undefined),
   onG0: vi.fn(async () => ({ decision: 'approve' as const, at: '', claimsChecked: [], edited: false })),
   onSavePublish: vi.fn(async () => undefined),
   onAction: vi.fn(async () => ({ action: 'retry' as const, at: '2026-10-24T06:00:00Z' })),
@@ -881,5 +882,179 @@ describe('dropped sources (foundry-studio v0.6)', () => {
     const reason = `sources not read: ${SOURCES.map((u) => `${u} (${'x'.repeat(150)})`).join('; ')}. 0 of 4 read, and an episode goes on with at least 3`;
     expect(reason.length).toBeGreaterThan(500);
     expect(view(detail({}, { stage: 'stopped', stoppedReason: reason }))).toContain('0 of 4 read, and an episode goes on with at least 3');
+  });
+});
+
+describe('the operator edits the visual plan (foundry-studio v0.7)', () => {
+  const PLAN: Plan = {
+    beats: [
+      { beat: 1, heading: 'ONE', visual: { kind: 'motion', scene: 'A sample workshop at dusk.', shots: ['wide from the door', 'the bench up close', 'from above'], motion: true } },
+      { beat: 2, heading: 'TWO', visual: { kind: 'scene', scene: 'A sample road at noon.', shots: ['wide', 'the verge'] } },
+      { beat: 3, heading: 'THREE', visual: { kind: 'chart', chart: {} } },
+    ],
+  };
+  const [B1, B2] = PLAN.beats;
+  const CLOUD = { capEpisodeUsd: 10, spentUsd: 3.12, omniAllowed: true, items: [] };
+  const view = (d: EpisodeDetail) => renderToStaticMarkup(<EpisodeDrawerView detail={d} loading={false} error={null} actions={ACTIONS} now={NOW} />);
+  const at = (stage: string, over: Partial<EpisodeDetail> = {}, m: Partial<Manifest> = {}) => detail({ plan: PLAN, ...over }, { stage, cloud: CLOUD, ...m });
+  const plan = (d: EpisodeDetail, mode: 'plan' | 'rerender', open: number[] = [], confirm = false) =>
+    renderToStaticMarkup(<ScenePlan detail={d} actions={ACTIONS} mode={mode} initialOpen={open} initialConfirm={confirm} />);
+  const count = (html: string, text: string) => html.split(text).length - 1;
+
+  it('pads a beat with fewer sub-scenes to three fields, and does not call the empty ones a change', () => {
+    expect(sceneDraft(B2)).toEqual({ scene: 'A sample road at noon.', shots: ['wide', 'the verge', ''] });
+    expect(sceneChanged(B2, sceneDraft(B2))).toBe(false);
+    expect(sceneChanged(B2, { ...sceneDraft(B2), shots: ['wide', 'the verge', 'from the ditch'] })).toBe(true);
+    expect(sceneChanged(B1, { ...sceneDraft(B1), scene: 'A sample workshop at dawn.' })).toBe(true);
+  });
+
+  it('holds the contract’s limits in plain words', () => {
+    expect(sceneProblems(1, sceneDraft(B1))).toEqual([]);
+    expect(sceneProblems(2, sceneDraft(B2))).toEqual(['Beat 2: sub-scene 3 is empty.']);
+    expect(sceneProblems(1, { scene: ' ', shots: ['a', 'x'.repeat(121), 'c\nd'] })).toEqual([
+      'Beat 1: the main scene is empty.',
+      'Beat 1: sub-scene 2 is at most 120 characters (121).',
+      'Beat 1: sub-scene 3 is one line.',
+    ]);
+    expect(sceneProblems(1, { scene: 'x'.repeat(301), shots: ['a', 'b', 'c'] })).toEqual(['Beat 1: the main scene is at most 300 characters (301).']);
+  });
+
+  it('sends the trimmed text, and the opener only when ticked', () => {
+    expect(sceneEdit(2, { scene: ' A road. ', shots: [' a', 'b ', 'c'] })).toEqual({ beat: 2, scene: 'A road.', shots: ['a', 'b', 'c'] });
+    expect(sceneEdit(1, { scene: 'A', shots: ['a', 'b', 'c'], opener: true })).toEqual({ beat: 1, scene: 'A', shots: ['a', 'b', 'c'], opener: 'new' });
+  });
+
+  it('drops a motion beat’s old opener when the scene or the first sub-scene changed, unless a new one is ticked', () => {
+    const d = sceneDraft(B1);
+    expect(openerDropped(B1, d)).toBe(false);
+    expect(openerDropped(B1, { ...d, scene: `  ${d.scene} ` })).toBe(false);
+    expect(openerDropped(B1, { ...d, scene: 'Another place.' })).toBe(true);
+    expect(openerDropped(B1, { ...d, shots: ['a new first', d.shots[1], d.shots[2]] })).toBe(true);
+    expect(openerDropped(B1, { ...d, shots: [d.shots[0], 'a new second', d.shots[2]] })).toBe(false);
+    expect(openerDropped(B1, { ...d, scene: 'Another place.', opener: true })).toBe(false);
+    expect(openerDropped(B2, { ...sceneDraft(B2), scene: 'Another place.' })).toBe(false);
+  });
+
+  it('costs a re-render before it is written', () => {
+    const cost = rerenderCost([sceneDraft(B1), { ...sceneDraft(B1), opener: true }], CLOUD);
+    expect(cost.beats).toBe(2);
+    expect(cost.openers).toBe(1);
+    expect(cost.totalUsd).toBeCloseTo(1.04);
+    expect(cost.leftUsd).toBeCloseTo(6.88);
+    expect(rerenderCost([sceneDraft(B1)], undefined).leftUsd).toBeNull();
+  });
+
+  it('offers Edit scenes at G0 on scene and motion beats only', () => {
+    const html = view(at('awaiting-g0'));
+    expect(html).toContain('data-scene-plan="plan"');
+    expect(count(html, '>Edit scenes</button>')).toBe(2);
+    expect(html).toContain('The first sub-scene is the beat’s opening picture.');
+    expect(html).not.toContain('Render again');
+    expect(html).not.toContain('data-scene-edit');
+  });
+
+  it('opens a beat as one main scene and three sub-scenes, the first marked as the opening picture', () => {
+    const html = plan(at('awaiting-g0'), 'plan', [2, 3]);
+    expect(html).toContain('data-scene-edit="2"');
+    expect(html).not.toContain('data-scene-edit="3"');
+    expect(html).toContain('aria-label="Main scene, beat 2"');
+    expect(count(html, 'aria-label="Sub-scene ')).toBe(3);
+    expect(html).toContain('Sub-scene 1 · the opening picture');
+    expect(html).not.toContain('Sub-scene 2 · the opening picture');
+    // The studio left two sub-scenes: the third field is empty, and nothing is sent until the beat changes.
+    expect(html).toContain('aria-label="Sub-scene 3, beat 2" class="w-full rounded px-1.5 py-1 text-ui-11-5" style="background:var(--color-surface);color:var(--color-text);border:1px solid var(--color-border)" value=""');
+    expect(html).not.toContain('Save scenes');
+    expect(html).not.toContain('New opening shot');
+    expect(count(html, '>Edit scenes</button>')).toBe(1);
+  });
+
+  it('says a rewrite replaces an edited visual plan only when the plan was edited', () => {
+    expect(rewriteConfirm(false)).toBe('Ask the studio for a rewrite?');
+    expect(rewriteConfirm(true)).toBe('Ask the studio for a rewrite? A rewrite plans the episode again and replaces your edited visual plan.');
+    expect(view(at('awaiting-g0', { planEdited: true, edited: true }))).toContain('edited by you');
+  });
+
+  it('prints the studio’s refusal of an edited plan with its other G0 refusals', () => {
+    const note = 'G0 approve refused, the edited plan trips the pre-screen: beat 2 scene: prohibited phrase "sample phrase"';
+    const html = view(
+      at('awaiting-g0', {}, {
+        stages: [
+          { stage: 'scripted', at: '2026-10-24T05:50:00Z', ok: true, note: '1 pass; for G0: beats 2, 3 have fewer than three sub-scenes; beat 1: too long' },
+          { stage: 'awaiting-g0', at: '2026-10-24T05:50:00Z', ok: true },
+          { stage: 'awaiting-g0', at: '2026-10-24T05:58:00Z', ok: false, note },
+        ],
+      }),
+    );
+    expect(html).toContain('<li>G0 approve refused, the edited plan trips the pre-screen: beat 2 scene: prohibited phrase &quot;sample phrase&quot;</li>');
+    expect(html).toContain('<li>beats 2, 3 have fewer than three sub-scenes</li>');
+    expect(html).toContain('<li>beat 1: too long</li>');
+  });
+
+  it('splits the studio’s sub-scene and main-scene notes from the beat notes', () => {
+    const m = { stages: [{ stage: 'scripted', at: '', ok: true, note: '1 pass; for G0: beat 3 has fewer than three sub-scenes; beat 4 has no main scene; beat 1: too long' }] };
+    expect(g0Notes(m)).toEqual(['beat 3 has fewer than three sub-scenes', 'beat 4 has no main scene', 'beat 1: too long']);
+  });
+
+  it('offers Render again at assembling only', () => {
+    const html = view(at('assembling'));
+    expect(html).toContain('data-scene-plan="rerender"');
+    expect(count(html, '>Render again</button>')).toBe(2);
+    expect(html).not.toContain('Edit scenes');
+    for (const stage of ['narrating', 'visualizing', 'scanning', 'at-g1', 'published', 'stopped']) {
+      const other = view(at(stage));
+      expect(other).not.toContain('Render again');
+      expect(other).not.toContain('Edit scenes');
+      expect(other).not.toContain('data-scene-plan');
+    }
+  });
+
+  it('prefills the fields at assembling, with the new-opener tick on a motion beat while motion is on', () => {
+    const html = plan(at('assembling'), 'rerender', [1, 2]);
+    expect(html).toContain('value="wide from the door"');
+    expect(count(html, 'New opening shot <')).toBe(1);
+    expect(html).toContain('aria-label="New opening shot, beat 1"');
+    // Unchanged text is allowed: every opened beat is in the action.
+    expect(html).toContain('Render beats 1, 2 again…');
+    // Beat 2 has two sub-scenes: the action needs all three.
+    expect(html).toContain('Beat 2: sub-scene 3 is empty.');
+    const off = plan(at('assembling', {}, { cloud: { ...CLOUD, omniAllowed: false } }), 'rerender', [1]);
+    expect(off).not.toContain('New opening shot');
+  });
+
+  it('shows the cost and what changes before it writes', () => {
+    const html = plan(at('assembling'), 'rerender', [1], true);
+    expect(html).toContain('data-rerender-confirm');
+    expect(html).toContain('Render beat 1 again?');
+    expect(html).toContain('1 beat × $0.12 for three stills each: $0.12');
+    expect(html).toContain('Total: $0.12');
+    expect(html).toContain('$6.88 is left under this episode’s cap of $10.00.');
+    expect(html).toContain('The cut and the thumbnails are made again.');
+    expect(html).toContain('This closes when the publish form is saved');
+    expect(html).not.toContain('data-opener-dropped');
+    expect(html).not.toContain('more than what is left');
+    expect(html).toContain('Confirm render again');
+    const saved = plan(at('assembling', { publish: { title: 'T', description: '', tags: [], thumbnail: 'thumb-1.jpg' } }), 'rerender', [1], true);
+    expect(saved).toContain('The publish form is already saved');
+    const tight = plan(at('assembling', {}, { cloud: { ...CLOUD, spentUsd: 9.95 } }), 'rerender', [1], true);
+    expect(tight).toContain('more than what is left');
+  });
+
+  it('holds the control while another action waits, and names the beats of a waiting re-render', () => {
+    const pending = { action: 'rerender' as const, beats: [{ beat: 1, scene: 's', shots: ['a', 'b', 'c'] }, { beat: 2, scene: 's', shots: ['a', 'b', 'c'] }], at: '2026-10-24T05:59:00Z' };
+    const d = at('assembling');
+    const html = view({ ...d, summary: { ...d.summary, actionPending: pending } });
+    expect(html).toContain('render again');
+    expect(html).toContain('beats 1, 2');
+    expect(html).toContain('An action is waiting for the studio’s next run; render again after it.');
+    expect(html).toMatch(/disabled=""[^>]*title="Make this beat’s three stills again/);
+  });
+
+  it('reads the re-render’s outcome, wait, refusal and failure off the stage note', () => {
+    const note = (n: string) => actionOutcome({ stages: [{ stage: 'assembling', at: '', ok: true, note: n }] });
+    expect(note('rerender: beats 2, 5 (6 stills, 1 opener, $1.04)')).toEqual({ note: 'rerender: beats 2, 5 (6 stills, 1 opener, $1.04)', refused: false });
+    expect(note('rerender: waiting on the new opener of beat 2')?.refused).toBe(false);
+    expect(note('action rerender refused: beat 4 scene: prohibited phrase')?.refused).toBe(true);
+    expect(note('action rerender failed: beat 4 shot 2: timeout; nothing was replaced')?.refused).toBe(true);
+    expect(view(at('assembling', {}, { stages: [{ stage: 'assembling', at: '2026-10-24T05:58:00Z', ok: true, note: 'rerender: beat 1 (3 stills, $0.12)' }] }))).toContain('Studio: rerender: beat 1 (3 stills, $0.12)');
   });
 });

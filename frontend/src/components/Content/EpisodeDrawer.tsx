@@ -15,8 +15,9 @@ import {
   type Plan,
   type PlanBeat,
   type PublishFile,
+  type SceneEdit,
   type ShortEntry,
-  type SourceCopyHit, PUBLISH_LIMITS } from '../../lib/studio-api';
+  type SourceCopyHit, PLAN_LIMITS, PUBLISH_LIMITS, RERENDER_USD } from '../../lib/studio-api';
 import { ago } from '../../lib/waiting-api';
 import { shortDateTime } from '../shared/format';
 import { Chip, ExtLink, Quiet, SmallButton } from '../shared/ui';
@@ -36,17 +37,27 @@ import {
   g0Body,
   g0Notes,
   isCanonSource,
+  isMotionBeat,
   linkProblem,
   needsRuling,
+  openerDropped,
   parseTags,
   publishEditable,
   publishProblems,
+  rerenderCost,
+  rewriteConfirm,
+  sceneChanged,
+  sceneDraft,
+  sceneEdit,
+  sceneEditable,
+  sceneProblems,
   scriptSections,
   SHORT_TONE,
   shortRunName,
   stageInfo,
   stageNotes,
   untilRun,
+  type SceneDraft,
 } from './episodes';
 import type { RunStatus } from './EpisodesPanel';
 
@@ -59,10 +70,12 @@ const field = {
 export interface EpisodeActions {
   /** Resolves when saved; the page reloads the episode. */
   onSaveScript: (edit: { script?: string; claims?: Claim[] }) => Promise<void>;
+  /** v0.7: the changed beats of the visual plan, at G0 only; the page reloads the episode. */
+  onSavePlan: (beats: SceneEdit[]) => Promise<void>;
   onG0: (body: G0Body) => Promise<G0File>;
   onSavePublish: (body: PublishFile) => Promise<void>;
-  /** v0.4.5: write action.json (retry, reject, requeue; v0.5 link with `url`); the page reloads the episode. */
-  onAction: (body: { action: EpisodeAction; note?: string; url?: string }) => Promise<ActionFile>;
+  /** v0.4.5: write action.json (retry, reject, requeue; v0.5 link with `url`; v0.7 rerender with `beats`); the page reloads the episode. */
+  onAction: (body: { action: EpisodeAction; note?: string; url?: string; beats?: SceneEdit[] }) => Promise<ActionFile>;
   /** A media file of this episode as an object URL (the caller revokes it on close). */
   loadMedia: (name: string) => Promise<string>;
 }
@@ -74,7 +87,7 @@ export interface RunControl {
   availableAt: number | null;
 }
 
-const ACTION_ICON: Record<EpisodeAction, typeof RotateCcw> = { retry: RotateCcw, reject: X, requeue: Undo2, link: Link2 };
+const ACTION_ICON: Record<EpisodeAction, typeof RotateCcw> = { retry: RotateCcw, reject: X, requeue: Undo2, link: Link2, rerender: RotateCcw };
 
 /**
  * The operator's episode actions (foundry-studio.md v0.4.5): Retry on a
@@ -146,6 +159,11 @@ export function EpisodeActionsBar({
           <Chip tone="accent">waiting for the studio</Chip>
           <span style={{ color: 'var(--color-text)' }}>{ACTION_LABEL[pending.action].toLowerCase()}</span>
           {pending.url && <span style={{ color: 'var(--color-text-secondary)' }}>{pending.url}</span>}
+          {(pending.beats ?? []).length > 0 && (
+            <span style={{ color: 'var(--color-text-secondary)' }}>
+              beat{(pending.beats ?? []).length > 1 ? 's' : ''} {(pending.beats ?? []).map((b) => b.beat).join(', ')}
+            </span>
+          )}
           {pending.note &&<span style={{ color: 'var(--color-text-tertiary)' }}>“{pending.note}”</span>}
           <span className="text-ui-11" style={{ color: 'var(--color-text-tertiary)' }}>
             sent {ago(pending.at, now)}
@@ -345,7 +363,18 @@ export function SourceCopy({
  * shots, a motion mark and the overlay's kind; the pull quote shows once, on
  * its beat. Older kinds (still, kinetic, chart, timeline) render as before.
  */
-export function PlanTable({ beats, copyHits, pullQuote }: { beats: PlanBeat[]; copyHits?: Record<number, number>; pullQuote?: Plan['pullQuote'] }) {
+export function PlanTable({
+  beats,
+  copyHits,
+  pullQuote,
+  scenes,
+}: {
+  beats: PlanBeat[];
+  copyHits?: Record<number, number>;
+  pullQuote?: Plan['pullQuote'];
+  /** v0.7: the scene fields, on `scene` and `motion` beats only. Absent, the table is read-only. */
+  scenes?: SceneFields;
+}) {
   return (
     <ol className="flex flex-col gap-1.5">
       {beats.map((b) => (
@@ -364,18 +393,29 @@ export function PlanTable({ beats, copyHits, pullQuote }: { beats: PlanBeat[]; c
             {b.sound && <Chip tone="muted">{b.sound}</Chip>}
             {(b.claimIds ?? []).length > 0 && <Chip tone="muted">{(b.claimIds ?? []).join(', ')}</Chip>}
             {copyHits?.[b.beat] ? <Chip tone="warning">{copyHits[b.beat]} source-copy hit{copyHits[b.beat] > 1 ? 's' : ''}</Chip> : null}
+            {scenes && sceneEditable(b) && !scenes.drafts[b.beat] && (
+              <SmallButton onClick={() => scenes.onOpen(b)} disabled={scenes.disabled} title={scenes.openTitle}>
+                {scenes.openLabel}
+              </SmallButton>
+            )}
           </span>
-          {beatVisual(b) && (
-            <span className="text-ui-11-5" style={{ color: 'var(--color-text-secondary)' }}>
-              {beatVisual(b)}
-            </span>
-          )}
-          {(b.visual?.shots ?? []).length > 0 && (
-            <ul className="text-ui-11 pl-4 list-disc" style={{ color: 'var(--color-text-tertiary)' }}>
-              {b.visual?.shots?.map((shot, i) => (
-                <li key={i}>{shot}</li>
-              ))}
-            </ul>
+          {scenes?.drafts[b.beat] ? (
+            <SceneInputs beat={b} draft={scenes.drafts[b.beat]} scenes={scenes} />
+          ) : (
+            <>
+              {beatVisual(b) && (
+                <span className="text-ui-11-5" style={{ color: 'var(--color-text-secondary)' }}>
+                  {beatVisual(b)}
+                </span>
+              )}
+              {(b.visual?.shots ?? []).length > 0 && (
+                <ul className="text-ui-11 pl-4 list-disc" style={{ color: 'var(--color-text-tertiary)' }}>
+                  {b.visual?.shots?.map((shot, i) => (
+                    <li key={i}>{shot}</li>
+                  ))}
+                </ul>
+              )}
+            </>
           )}
           {pullQuote && pullQuote.beat === b.beat && (
             <span className="text-ui-11-5 italic" style={{ color: 'var(--color-text)' }} title="The pull quote: on screen on this beat, said word for word">
@@ -385,6 +425,251 @@ export function PlanTable({ beats, copyHits, pullQuote }: { beats: PlanBeat[]; c
         </li>
       ))}
     </ol>
+  );
+}
+
+/** What `PlanTable` needs to show a beat's scene fields (v0.7). */
+export interface SceneFields {
+  drafts: Record<number, SceneDraft>;
+  openLabel: string;
+  openTitle: string;
+  onOpen: (b: PlanBeat) => void;
+  onClose: (beat: number) => void;
+  onChange: (beat: number, draft: SceneDraft) => void;
+  /** A rerender with the episode's motion on: a motion beat gets the "new opening shot" tick. */
+  opener: boolean;
+  disabled: boolean;
+}
+
+const oneLineText = (text: string, max: number) => text.replace(/[\r\n]+/g, ' ').slice(0, max);
+
+/** One beat's main scene and three sub-scenes as fields; the first sub-scene is the beat's opening picture. */
+function SceneInputs({ beat, draft, scenes }: { beat: PlanBeat; draft: SceneDraft; scenes: SceneFields }) {
+  const n = beat.beat;
+  const label = 'text-ui-10-5 uppercase tracking-wide';
+  return (
+    <div className="flex flex-col gap-1.5 mt-1" data-scene-edit={n}>
+      <label className="flex flex-col gap-0.5">
+        <span className={`flex justify-between ${label}`} style={{ color: 'var(--color-text-tertiary)' }}>
+          Main scene{' '}
+          <span>
+            {draft.scene.trim().length} / {PLAN_LIMITS.scene}
+          </span>
+        </span>
+        <textarea
+          value={draft.scene}
+          onChange={(e) => scenes.onChange(n, { ...draft, scene: oneLineText(e.target.value, PLAN_LIMITS.scene) })}
+          rows={2}
+          disabled={scenes.disabled}
+          aria-label={`Main scene, beat ${n}`}
+          className="w-full rounded px-1.5 py-1 text-ui-12 resize-y"
+          style={field}
+        />
+      </label>
+      {draft.shots.map((shot, i) => (
+        <label key={i} className="flex flex-col gap-0.5">
+          <span className={`flex justify-between ${label}`} style={{ color: 'var(--color-text-tertiary)' }}>
+            Sub-scene {i + 1}
+            {i === 0 ? ' · the opening picture' : ''}{' '}
+            <span>
+              {shot.trim().length} / {PLAN_LIMITS.shot}
+            </span>
+          </span>
+          <input
+            value={shot}
+            onChange={(e) => scenes.onChange(n, { ...draft, shots: draft.shots.map((s, k) => (k === i ? oneLineText(e.target.value, PLAN_LIMITS.shot) : s)) })}
+            disabled={scenes.disabled}
+            placeholder="A framing of the main scene, a few words"
+            aria-label={`Sub-scene ${i + 1}, beat ${n}`}
+            className="w-full rounded px-1.5 py-1 text-ui-11-5"
+            style={field}
+          />
+        </label>
+      ))}
+      {scenes.opener && isMotionBeat(beat) && (
+        <label className="flex items-center gap-2 cursor-pointer">
+          <input type="checkbox" checked={!!draft.opener} disabled={scenes.disabled} onChange={(e) => scenes.onChange(n, { ...draft, opener: e.target.checked })} aria-label={`New opening shot, beat ${n}`} />
+          <span>
+            New opening shot <span style={{ color: 'var(--color-text-tertiary)' }}>(about {fmtUsd(RERENDER_USD.opener)}; started from the new first still)</span>
+          </span>
+        </label>
+      )}
+      <div>
+        <SmallButton onClick={() => scenes.onClose(n)} disabled={scenes.disabled}>
+          Leave this beat as it is
+        </SmallButton>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The visual plan with the operator's scene fields (foundry-studio.md v0.7).
+ * - `plan`, at G0: edit a beat's main scene and sub-scenes and save; only the
+ *   changed beats are sent, and the studio renders them after the approve.
+ * - `rerender`, while the cut is assembling: every opened beat is rendered
+ *   again from its fields, changed or not, as one action. The confirm shows
+ *   the cost before anything is written.
+ */
+export function ScenePlan({
+  detail,
+  actions,
+  mode,
+  copyHits,
+  initialOpen = [],
+  initialConfirm = false,
+  onDirty,
+  onSaved,
+}: {
+  detail: EpisodeDetail;
+  actions: EpisodeActions;
+  mode: 'plan' | 'rerender';
+  copyHits?: Record<number, number>;
+  /** Beats opened at first render (tests). */
+  initialOpen?: number[];
+  initialConfirm?: boolean;
+  /** `plan` only: there are unsaved scene edits. */
+  onDirty?: (dirty: boolean) => void;
+  onSaved?: () => void;
+}) {
+  const m = detail.manifest;
+  const beats = detail.plan?.beats ?? [];
+  const beatOf = (n: number) => beats.find((b) => b.beat === n);
+  const [drafts, setDrafts] = useState<Record<number, SceneDraft>>(() =>
+    Object.fromEntries(initialOpen.flatMap((n) => (beatOf(n) && sceneEditable(beatOf(n)!) ? [[n, sceneDraft(beatOf(n)!)]] : []))),
+  );
+  const [confirm, setConfirm] = useState(initialConfirm);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const rerender = mode === 'rerender';
+  const open = Object.keys(drafts)
+    .map(Number)
+    .filter((n) => beatOf(n))
+    .sort((a, b) => a - b);
+  // At G0 only a changed beat is sent; a re-render sends every opened beat (the same text asks for the same scene again).
+  const picked = rerender ? open : open.filter((n) => sceneChanged(beatOf(n)!, drafts[n]));
+  const problems = picked.flatMap((n) => sceneProblems(n, drafts[n]));
+  const waiting = rerender ? detail.summary.actionPending : null;
+  const dirty = !rerender && picked.length > 0;
+  useEffect(() => onDirty?.(dirty), [dirty, onDirty]);
+  const names = `beat${picked.length > 1 ? 's' : ''} ${picked.join(', ')}`;
+  const cost = rerenderCost(picked.map((n) => drafts[n]), m.cloud);
+  const dropped = rerender ? picked.filter((n) => openerDropped(beatOf(n)!, drafts[n])) : [];
+
+  const send = async () => {
+    setBusy(true);
+    setMessage(null);
+    const body = picked.map((n) => sceneEdit(n, drafts[n]));
+    try {
+      if (rerender) {
+        await actions.onAction({ action: 'rerender', beats: body });
+        setMessage({ ok: true, text: `Render again written for ${names}. The studio applies it on its next run; its note is the answer.` });
+      } else {
+        await actions.onSavePlan(body);
+        setMessage({ ok: true, text: `Saved ${names}. The studio renders from this text after the approve.` });
+        onSaved?.();
+      }
+      setDrafts({});
+    } catch (e) {
+      setMessage({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(false);
+      setConfirm(false);
+    }
+  };
+
+  const scenes: SceneFields = {
+    drafts,
+    openLabel: rerender ? 'Render again' : 'Edit scenes',
+    openTitle: rerender ? 'Make this beat’s three stills again, from this text or a changed one' : 'Edit this beat’s main scene and its three sub-scenes',
+    onOpen: (b) => setDrafts((d) => ({ ...d, [b.beat]: sceneDraft(b) })),
+    onClose: (n) =>
+      setDrafts((d) => {
+        const { [n]: _closed, ...rest } = d;
+        return rest;
+      }),
+    onChange: (n, draft) => setDrafts((d) => ({ ...d, [n]: draft })),
+    opener: rerender && !!m.cloud?.omniAllowed,
+    disabled: busy || !!waiting,
+  };
+
+  return (
+    <div className="flex flex-col gap-2" data-scene-plan={mode}>
+      <Quiet>
+        {rerender
+          ? 'While the cut is assembling, a beat’s three stills can be made again: from the same text for a second try, or from changed text. Open every beat you want in one go; one action waits at a time.'
+          : 'Each scene or motion beat has a main scene and three sub-scenes, each a framing of it. The first sub-scene is the beat’s opening picture.'}
+      </Quiet>
+      {waiting && <Quiet>An action is waiting for the studio’s next run; render again after it.</Quiet>}
+      <PlanTable beats={beats} copyHits={copyHits} pullQuote={detail.plan?.pullQuote} scenes={scenes} />
+      {picked.length > 0 && <Problems items={problems} />}
+      {message && (
+        <p role={message.ok ? 'status' : 'alert'} className="text-ui-11-5" style={{ color: message.ok ? 'var(--color-success)' : 'var(--color-error)' }}>
+          {message.text}
+        </p>
+      )}
+      {rerender && confirm && picked.length > 0 ? (
+        <div className="flex flex-col gap-1 rounded-md p-2" style={{ border: '1px solid var(--color-accent-subtle)' }} data-rerender-confirm>
+          <span style={{ color: 'var(--color-text)' }}>Render {names} again?</span>
+          <ul className="text-ui-11-5 pl-4 list-disc" style={{ color: 'var(--color-text-secondary)' }}>
+            <li>
+              {cost.beats} beat{cost.beats > 1 ? 's' : ''} × {fmtUsd(RERENDER_USD.beat)} for three stills each: {fmtUsd(cost.stillsUsd)}
+            </li>
+            {cost.openers > 0 && (
+              <li>
+                {cost.openers} new opening shot{cost.openers > 1 ? 's' : ''} × about {fmtUsd(RERENDER_USD.opener)}: about {fmtUsd(cost.openersUsd)}
+              </li>
+            )}
+            <li>
+              <b style={{ color: 'var(--color-text)' }}>
+                Total: {cost.openers > 0 ? 'about ' : ''}
+                {fmtUsd(cost.totalUsd)}
+              </b>
+              {cost.leftUsd != null ? `; ${fmtUsd(cost.leftUsd)} is left under this episode’s cap of ${fmtUsd(m.cloud?.capEpisodeUsd)}.` : '.'}
+            </li>
+            {cost.leftUsd != null && cost.totalUsd > cost.leftUsd && (
+              <li style={{ color: 'var(--color-warning)' }}>That is more than what is left: the studio will refuse it and render nothing.</li>
+            )}
+            {dropped.map((n) => (
+              <li key={n} data-opener-dropped={n}>
+                Beat {n}: its main scene or first sub-scene changed, so its old opening shot is dropped and the stills carry the beat. Tick “New opening shot” to make a new one.
+              </li>
+            ))}
+            <li>The cut and the thumbnails are made again. A thumbnail already picked keeps its file name and now shows a new picture.</li>
+            <li>
+              {detail.publish
+                ? 'The publish form is already saved, so the studio submits this episode on its next run. It applies this first only if it is written before that run.'
+                : 'This closes when the publish form is saved: the studio submits the episode on its next run after that.'}
+            </li>
+          </ul>
+          <div className="flex flex-wrap gap-1.5">
+            <SmallButton tone="accent" onClick={() => void send()} disabled={busy || problems.length > 0}>
+              Confirm render again
+            </SmallButton>
+            <SmallButton onClick={() => setConfirm(false)} disabled={busy}>
+              Cancel
+            </SmallButton>
+          </div>
+        </div>
+      ) : (
+        picked.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {rerender ? (
+              <SmallButton tone="accent" onClick={() => setConfirm(true)} disabled={busy || !!waiting || problems.length > 0}>
+                <RotateCcw size={11} /> Render {names} again…
+              </SmallButton>
+            ) : (
+              <SmallButton tone="accent" onClick={() => void send()} disabled={busy || problems.length > 0}>
+                <Save size={11} /> Save scenes ({names})
+              </SmallButton>
+            )}
+            <SmallButton onClick={() => setDrafts({})} disabled={busy}>
+              Discard
+            </SmallButton>
+          </div>
+        )
+      )}
+    </div>
   );
 }
 
@@ -508,6 +793,10 @@ export function G0Review({ detail, actions, now }: { detail: EpisodeDetail; acti
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [savedEdit, setSavedEdit] = useState(false);
+  // v0.7: the visual plan's scene fields have unsaved edits, or were saved at this G0.
+  const [planDirty, setPlanDirty] = useState(false);
+  const [savedPlan, setSavedPlan] = useState(false);
+  const planEdited = savedPlan || !!detail.planEdited;
   const [sent, setSent] = useState<G0File | null>(null);
 
   const dirty = script !== (detail.script ?? '') || JSON.stringify(claims) !== JSON.stringify(detail.claims ?? []);
@@ -522,6 +811,7 @@ export function G0Review({ detail, actions, now }: { detail: EpisodeDetail; acti
     ...(unchecked.length ? [`Check every claim: ${unchecked.length} of ${claims.length} not checked.`] : []),
     ...(plan.length && sections !== plan.length ? [`The script has ${sections} beat headings and the plan ${plan.length}: the studio approves only one heading per beat.`] : []),
     ...(dirty ? ['Save or discard your edits first.'] : []),
+    ...(planDirty ? ['Save or discard your visual plan edits first.'] : []),
   ];
 
   const save = async () => {
@@ -551,7 +841,7 @@ export function G0Review({ detail, actions, now }: { detail: EpisodeDetail; acti
     setBusy(true);
     setMessage(null);
     try {
-      setSent(await actions.onG0(g0Body(decision, { note, motion, checked, edited: savedEdit || detail.edited })));
+      setSent(await actions.onG0(g0Body(decision, { note, motion, checked, edited: savedEdit || savedPlan || detail.edited })));
     } catch (e) {
       setMessage(e instanceof Error ? e.message : String(e));
     } finally {
@@ -648,7 +938,7 @@ export function G0Review({ detail, actions, now }: { detail: EpisodeDetail; acti
 
       {plan.length > 0 && (
         <Section title="Visual plan">
-          <PlanTable beats={plan} copyHits={copyHits} pullQuote={detail.plan?.pullQuote} />
+          <ScenePlan detail={detail} actions={actions} mode="plan" copyHits={copyHits} onDirty={setPlanDirty} onSaved={() => setSavedPlan(true)} />
         </Section>
       )}
 
@@ -678,7 +968,7 @@ export function G0Review({ detail, actions, now }: { detail: EpisodeDetail; acti
         {arm ? (
           <div className="flex flex-wrap items-center gap-1.5">
             <span>
-              {arm === 'approve' ? `Approve${motion ? '' : ' without motion shots'} and send it to narration?` : arm === 'rewrite' ? 'Ask the studio for a rewrite?' : 'Reject this episode? It ends here.'}
+              {arm === 'approve' ? `Approve${motion ? '' : ' without motion shots'} and send it to narration?` : arm === 'rewrite' ? rewriteConfirm(planEdited) : 'Reject this episode? It ends here.'}
             </span>
             <SmallButton tone={arm === 'reject' ? 'error' : 'success'} onClick={() => void decide(arm)} disabled={busy}>
               Confirm {arm}
@@ -694,12 +984,12 @@ export function G0Review({ detail, actions, now }: { detail: EpisodeDetail; acti
             </SmallButton>
             <SmallButton
               onClick={() => setArm('rewrite')}
-              disabled={busy || dirty || !note.trim() || rewrites >= MAX_REWRITES}
+              disabled={busy || dirty || planDirty || !note.trim() || rewrites >= MAX_REWRITES}
               title={rewrites >= MAX_REWRITES ? `${MAX_REWRITES} rewrites already: approve, edit or reject` : 'Write what to change in the note'}
             >
               <RotateCcw size={11} /> Request rewrite
             </SmallButton>
-            <SmallButton tone="error" onClick={() => setArm('reject')} disabled={busy || dirty}>
+            <SmallButton tone="error" onClick={() => setArm('reject')} disabled={busy || dirty || planDirty}>
               <X size={11} /> Reject
             </SmallButton>
           </div>
@@ -1040,14 +1330,20 @@ export function EpisodeInfo({ detail, actions, now }: { detail: EpisodeDetail; a
         <PublishForm detail={detail} actions={actions} />
       </Section>
 
-      {(detail.plan?.beats ?? []).length > 0 && (
-        <details>
-          <summary className="cursor-pointer text-ui-11-5">Visual plan</summary>
-          <div className="mt-2">
-            <PlanTable beats={detail.plan?.beats ?? []} />
-          </div>
-        </details>
-      )}
+      {(detail.plan?.beats ?? []).length > 0 &&
+        (m.stage === 'assembling' ? (
+          // v0.7: the one window for a re-render, from the end of the visuals until the episode is submitted.
+          <Section title="Visual plan">
+            <ScenePlan detail={detail} actions={actions} mode="rerender" />
+          </Section>
+        ) : (
+          <details>
+            <summary className="cursor-pointer text-ui-11-5">Visual plan</summary>
+            <div className="mt-2">
+              <PlanTable beats={detail.plan?.beats ?? []} />
+            </div>
+          </details>
+        ))}
       {detail.script && (
         <details>
           <summary className="cursor-pointer text-ui-11-5">Approved script</summary>
