@@ -38,7 +38,7 @@ export function TradingView({ status, day, config, now }: TradingViewProps) {
 
       {!loading && !error && !s && <Quiet>{NO_STATUS_YET}</Quiet>}
 
-      <StatusStrip status={s} config={config} loading={loading} error={error} />
+      <StatusStrip status={s} config={config} now={now} loading={loading} error={error} />
 
       <div className="grid grid-cols-12 gap-4 mb-4">
         {s && sleeves.length === 0 ? (

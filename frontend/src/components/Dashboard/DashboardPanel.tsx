@@ -1,5 +1,7 @@
 import type { ComponentType, ReactNode } from 'react';
 import { Loader2, RefreshCw, RotateCw } from 'lucide-react';
+import type { StaleInputs } from '../../lib/stale-inputs';
+import { StaleInputsNote } from '../shared/StaleInputsNote';
 
 export type PanelSize = 'hero' | 'tall' | 'third' | 'trio' | 'half' | 'wide' | 'quarter' | 'sixth' | 'full';
 
@@ -55,6 +57,9 @@ interface DashboardPanelProps {
   /** The header icon's colour, when the panel stands for one series (a
    * trading sleeve); the accent otherwise. */
   iconColor?: string;
+  /** The feed's `stale_inputs` (contract v1.37.9): its note under the title,
+   * in the warning tone; null shows nothing. */
+  staleInputs?: StaleInputs | null;
   children: ReactNode;
 }
 
@@ -81,6 +86,7 @@ export function DashboardPanel({
   actions,
   headerExtra,
   iconColor,
+  staleInputs,
   children,
 }: DashboardPanelProps) {
   return (
@@ -131,6 +137,8 @@ export function DashboardPanel({
           )}
         </div>
       </div>
+
+      <StaleInputsNote inputs={staleInputs} className="shrink-0 -mt-1" />
 
       {headerExtra && <div className="shrink-0">{headerExtra}</div>}
 

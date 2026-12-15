@@ -300,6 +300,7 @@ export function CompliancePanel({
       size="full"
       loading={loading}
       error={error}
+      staleInputs={findings?.stale_inputs}
       actions={
         <span className="flex items-center gap-1">
           {onAskDesk && (

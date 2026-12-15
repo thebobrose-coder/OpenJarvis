@@ -23,6 +23,7 @@ import {
 } from '../../lib/trading-api';
 import { firstBlock } from '../../lib/voice-api';
 import { Meter } from '../Trading/Meter';
+import { WalletBalance } from '../Trading/WalletBalance';
 import { HaltPill } from '../Trading/TradingHeader';
 import { num, shortDateTime } from '../shared/format';
 import { Quiet, SmallButton } from '../shared/ui';
@@ -116,6 +117,7 @@ export function TradingSummaryView({ status, now, onOpen }: { status: TradingSta
               {OVER_CAP}
             </p>
           )}
+          <WalletBalance x={status.x402} now={now} size="summary" />
         </div>
       ) : (
         <p className="text-ui-11" data-summary-spend style={{ color: 'var(--color-text-secondary)' }}>

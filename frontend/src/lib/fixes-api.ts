@@ -10,6 +10,7 @@
 import type { SpeechBlock } from './voice-api';
 import type { FeedMeta } from './commerce-api';
 import { apiFetch } from './api';
+import type { StaleInputs } from './stale-inputs';
 
 export type FixStatus =
   | 'proposed'
@@ -238,6 +239,8 @@ export interface FixerSeoRun {
 }
 
 export interface FixerRun {
+  /** v1.37.9: set when a Foundry export the run read was over 26 h old. */
+  stale_inputs?: StaleInputs | null;
   run_at?: string;
   duration_s?: number;
   considered?: number;

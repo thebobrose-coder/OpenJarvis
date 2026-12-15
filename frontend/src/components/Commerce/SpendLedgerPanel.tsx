@@ -47,7 +47,24 @@ export function groupLines(lines: SpendLine[]): [string, SpendLine[]][] {
   return [...groups.entries()].sort(([a], [b]) => rank(a) - rank(b));
 }
 
+/** A day ("2026-11-30") as written, or a moment in local date and time. */
+export function billedDate(s: string): string {
+  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!day) return shortDateTime(s);
+  return new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3])).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+/** A billing-read line's small print (v1.36.9): how far the figure goes, and
+ * whether the month's earlier days may be missing. Null without the fields. */
+export function freshnessWords(line: Pick<SpendLine, 'data_through' | 'data_from' | 'partial'>): string | null {
+  if (!line.data_through) return null;
+  const through = `billed through ${billedDate(line.data_through)}`;
+  if (line.partial !== true) return through;
+  return `${through} · earlier days of the month may be missing${line.data_from ? ` (from ${billedDate(line.data_from)})` : ''}`;
+}
+
 export function LineTile({ line }: { line: SpendLine }) {
+  const fresh = freshnessWords(line);
   const tone = SPEND_TONE[line.status] ?? 'neutral';
   const border = tone === 'warning' ? 'var(--color-warning)' : tone === 'error' ? 'var(--color-error)' : 'transparent';
   const muted = tone === 'muted';
@@ -79,6 +96,16 @@ export function LineTile({ line }: { line: SpendLine }) {
       {line.status === 'not_read' && line.not_read && (
         <span className="text-ui-11" style={{ color: 'var(--color-text-tertiary)' }}>
           not read: {line.not_read}
+        </span>
+      )}
+      {fresh && (
+        <span
+          className="text-ui-10-5"
+          data-billed-through
+          data-partial={line.partial === true ? 'true' : undefined}
+          style={{ color: line.partial === true ? 'var(--color-warning)' : 'var(--color-text-tertiary)' }}
+        >
+          {fresh}
         </span>
       )}
       {line.alerts === 'campaign_cap' && (

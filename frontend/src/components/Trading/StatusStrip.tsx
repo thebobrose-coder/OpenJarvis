@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { CalendarClock, ChevronDown, ChevronUp, ExternalLink, OctagonX, Wallet } from 'lucide-react';
-import { fmtUsdc, localTime, topRowGreen, type TradingConfig, type TradingStatus } from '../../lib/trading-api';
+import { fmtUsdc, localTime, topRowGreen, walletRead, type TradingConfig, type TradingStatus } from '../../lib/trading-api';
 import { openExternal } from '../../lib/open-external';
 import { shortDateTime } from '../shared/format';
 import { SmallButton } from '../shared/ui';
@@ -19,17 +19,20 @@ function Part({ icon: Icon, children }: { icon: typeof Wallet; children: React.R
 /**
  * The kill switch, x402 spend and nightly row. While all of it is fine
  * (`topRowGreen`) it folds to one line, with the approval link and a
- * Details toggle; anything off (a kill flag, spend at 80 % of the cap, no
+ * Details toggle; anything off (a kill flag, spend at 80 % of the cap, a low
+ * or unread data wallet, no
  * report or off-VHD copy, no status yet) shows the full cards, unfolded.
  */
 export function StatusStrip({
   status,
   config,
+  now,
   loading,
   error,
 }: {
   status: TradingStatus | null;
   config: TradingConfig | null;
+  now: number;
   loading?: boolean;
   error?: string | null;
 }) {
@@ -38,7 +41,7 @@ export function StatusStrip({
   const full = (
     <div className="grid grid-cols-12 gap-4" data-status-row="full">
       <KillCard status={status} config={config} loading={loading} error={error} />
-      <SpendCard status={status} loading={loading} error={error} />
+      <SpendCard status={status} now={now} loading={loading} error={error} />
       <NightlyCard status={status} loading={loading} error={error} />
     </div>
   );
@@ -47,6 +50,7 @@ export function StatusStrip({
   const k = status!.kill!;
   const x = status!.x402!;
   const n = status!.nightly!;
+  const wallet = walletRead(x);
   const url = config?.page_url_set ? config.page_url : null;
   return (
     <div className="mb-4 flex flex-col gap-3">
@@ -62,6 +66,7 @@ export function StatusStrip({
         <Part icon={Wallet}>
           <span style={{ color: 'var(--color-text)' }}>x402</span> {fmtUsdc(x.total_usdc)} of {fmtUsdc(x.daily_cap_usdc)} USDC · {x.payments} payment
           {x.payments === 1 ? '' : 's'}
+          {wallet?.balance != null ? ` · wallet ${fmtUsdc(wallet.balance)} USDC` : ''}
         </Part>
         <Part icon={CalendarClock}>
           <span style={{ color: 'var(--color-text)' }}>Nightly</span> {n.last_report}

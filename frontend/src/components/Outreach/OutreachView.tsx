@@ -4,6 +4,7 @@ import { DashboardPanel } from '../Dashboard/DashboardPanel';
 import { FeedFreshnessLine } from '../Dashboard/FeedFreshnessLine';
 import { Chip, ExtLink, Quiet, Segmented, SmallButton, Tile, type Tone } from '../shared/ui';
 import { shortDateTime } from '../shared/format';
+import { StaleInputsNote } from '../shared/StaleInputsNote';
 import {
   CHECK_ITEMS,
   CHECK_LABEL,
@@ -115,6 +116,7 @@ export function ReachStrip({ reach, brand }: { reach: FeedState<IgReach>; brand:
   const change = week.followers_change;
   return (
     <div className="flex flex-col gap-2" data-reach={brand}>
+      <StaleInputsNote inputs={reach.data.stale_inputs} />
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2">
         <Tile label="Reels this week" value={figure(week.reels)} sub={week.from && week.to ? `${week.from} to ${week.to}` : undefined} />
         <Tile

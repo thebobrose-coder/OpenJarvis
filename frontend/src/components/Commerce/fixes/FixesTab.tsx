@@ -30,6 +30,7 @@ import type { ClassResult, PendingFix } from '../../../hooks/useCatalogFixes';
 import { DashboardPanel } from '../../Dashboard/DashboardPanel';
 import { FeedFreshness } from '../../Dashboard/FeedFreshness';
 import { Chip, Quiet, Segmented, Select, SmallButton } from '../../shared/ui';
+import { StaleInputsNote } from '../../shared/StaleInputsNote';
 import { ALL_STORES, num, shortDateTime } from '../format';
 import { PatchCard, type CardPanel, type DecideOpts } from './PatchCard';
 
@@ -430,6 +431,7 @@ function FixesHeader({
         </span>
       ))}
       {feed.last_fixer_run && <RunLine run={feed.last_fixer_run} storeNames={storeNames} />}
+      <StaleInputsNote inputs={feed.last_fixer_run?.stale_inputs} />
       <FeedFreshness ageSeconds={feed.age_seconds} stale={feed.stale} staleAfterSeconds={26 * 3600} label="Fixes" />
     </div>
   );

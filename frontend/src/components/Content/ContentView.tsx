@@ -174,7 +174,7 @@ export function ContentView(props: ContentViewProps) {
         </Drawer>
       )}
 
-      <HealthStrip alerts={alerts} showProperty={showProperty} state={{ loading: feeds.content_health.loading, error: feeds.content_health.error }} />
+      <HealthStrip alerts={alerts} showProperty={showProperty} state={{ loading: feeds.content_health.loading, error: feeds.content_health.error }} staleInputs={feeds.content_health.data?.stale_inputs} />
 
       <div className="grid grid-cols-12 gap-4 mb-4">
         <SeedbankStrip

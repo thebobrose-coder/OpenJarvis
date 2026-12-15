@@ -102,7 +102,7 @@ export function CommercePage() {
   const [sparks, setSparks] = useState<Spark[] | null>(null);
   useEffect(() => {
     const load = () => {
-      void fetchContentFeed('content_health').then((h) => setAdsHold(h?.ads_hold ?? null), () => {}); // a failed read keeps the last verdict
+      void fetchContentFeed('content_health').then((h) => setAdsHold(h?.ads_hold ? { ...h.ads_hold, stale_inputs: h.stale_inputs ?? null } : null), () => {}); // a failed read keeps the last verdict
       void fetchContentFeed('youtube_performance').then((y) => setSparks(y?.spark ?? []), () => {});
     };
     void load();

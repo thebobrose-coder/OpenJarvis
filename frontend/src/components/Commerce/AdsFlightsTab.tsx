@@ -5,6 +5,7 @@ import type { Patch } from '../../lib/fixes-api';
 import { DashboardPanel } from '../Dashboard/DashboardPanel';
 import { SparkBlock } from '../Content/YouTubePanel';
 import { Quiet } from '../shared/ui';
+import { StaleInputsNote } from '../shared/StaleInputsNote';
 import { AdsPanel } from './AdsPanel';
 import { HoldFlight } from './MerchantPanel';
 
@@ -31,6 +32,7 @@ export function AdsFlightsTab({ stores, adsHold, sparks, patches = [], onOpenFix
   const flights = Object.entries(adsHold?.flights ?? {});
   return (
     <>
+      <StaleInputsNote inputs={adsHold?.stale_inputs} className="mb-2" />
       <div className="grid grid-cols-12 gap-4 mb-4" data-flights>
         {flights.length === 0 ? (
           <DashboardPanel icon={Plane} title="Flights" tag="ads hold" size="full">

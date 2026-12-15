@@ -202,7 +202,7 @@ describe('one time zone', () => {
 describe('the status row folds while all is fine', () => {
   it('one line when green, with the approval link and Details', () => {
     expect(topRowGreen(status())).toBe(true);
-    const html = renderToStaticMarkup(<StatusStrip status={status()} config={{ page_url_set: true, page_url: 'https://approvals.example.test/q' }} />);
+    const html = renderToStaticMarkup(<StatusStrip status={status()} config={{ page_url_set: true, page_url: 'https://approvals.example.test/q' }} now={NOW} />);
     expect(html).toContain('data-status-row="folded"');
     expect(html).toContain('Kill switch clear');
     expect(html).toContain('Approval page');
@@ -219,8 +219,8 @@ describe('the status row folds while all is fine', () => {
     ];
     for (const [why, over] of off) {
       expect(topRowGreen(status(over)), why).toBe(false);
-      expect(renderToStaticMarkup(<StatusStrip status={status(over)} config={null} />), why).toContain('data-status-row="full"');
+      expect(renderToStaticMarkup(<StatusStrip status={status(over)} config={null} now={NOW} />), why).toContain('data-status-row="full"');
     }
-    expect(renderToStaticMarkup(<StatusStrip status={null} config={null} loading />)).toContain('data-status-row="full"');
+    expect(renderToStaticMarkup(<StatusStrip status={null} config={null} now={NOW} loading />)).toContain('data-status-row="full"');
   });
 });

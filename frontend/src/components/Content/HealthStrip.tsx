@@ -1,5 +1,7 @@
 import { AlertTriangle, Info } from 'lucide-react';
 import type { HealthAlert } from '../../lib/content-api';
+import type { StaleInputs } from '../../lib/stale-inputs';
+import { StaleInputsNote } from '../shared/StaleInputsNote';
 import { Chip } from '../shared/ui';
 import { humanize } from './format';
 
@@ -26,13 +28,17 @@ export function HealthStrip({
   alerts,
   showProperty,
   state,
+  staleInputs,
 }: {
   alerts: HealthAlert[];
   showProperty: boolean;
   /** The content_health fetch: a failed read is said, not mistaken for "no alerts". */
   state?: { loading?: boolean; error?: string | null };
+  /** content_health's `stale_inputs` (v1.37.9): shown with or without alerts. */
+  staleInputs?: StaleInputs | null;
 }) {
   if (alerts.length === 0) {
+    if (staleInputs?.note) return <StaleInputsNote inputs={staleInputs} className="mb-4" />;
     if (state?.error && !state.loading) {
       return (
         <p className="text-ui-11-5 mb-4" role="status" data-health-error style={{ color: 'var(--color-warning)' }}>
@@ -48,6 +54,7 @@ export function HealthStrip({
       className="flex flex-col gap-1.5 rounded-xl px-4 py-3 mb-4"
       style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
     >
+      <StaleInputsNote inputs={staleInputs} />
       {sortAlerts(alerts).map((a, i) => {
         const warn = a.severity === 'warn';
         const Icon = warn ? AlertTriangle : Info;

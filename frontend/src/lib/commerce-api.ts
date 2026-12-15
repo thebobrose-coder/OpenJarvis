@@ -6,6 +6,7 @@
 import type { SpeechBlock } from './voice-api';
 import { apiFetch } from './api';
 import { failure, fetchFeed } from './http';
+import type { StaleInputs } from './stale-inputs';
 
 /** Freshness metadata the proxy adds to every feed document. */
 export interface FeedMeta {
@@ -288,6 +289,8 @@ export interface EcomBriefing extends FeedMeta {
 // -- compliance_findings ------------------------------------------------------
 
 export interface ComplianceFindings extends FeedMeta {
+  /** v1.37.9: set when a Foundry export the run read was over 26 h old. */
+  stale_inputs?: StaleInputs | null;
   /** Spoken script(s) for the voice worker (contract v1.1). */
   speech?: SpeechBlock[];
 
@@ -390,6 +393,8 @@ export interface MerchantStore {
 }
 
 export interface MerchantStatus extends FeedMeta {
+  /** v1.37.9: set when a Foundry export the run read was over 26 h old. */
+  stale_inputs?: StaleInputs | null;
   run_at: string;
   stores: MerchantStore[];
 }
@@ -420,6 +425,9 @@ export interface AdsHoldFlight {
 }
 
 export interface AdsHold {
+  /** content_health's own `stale_inputs` (v1.37.9), carried here by the page
+   * that reads the verdict; the feed has it at its top, not in `ads_hold`. */
+  stale_inputs?: StaleInputs | null;
   run_at: string;
   findings_run_at?: string | null;
   flights: Record<string, AdsHoldFlight>;
@@ -447,6 +455,12 @@ export interface SpendLine {
   alerts?: string | null;
   /** v1.29.1 (0028 A2): the episode lines may name their top episode. */
   top_episode?: string | null;
+  /** v1.36.9: on a line read from Google billing. The last moment the
+   * figure covers, the first day it covers, and whether the month's earlier
+   * days may be missing (`data_from` later than the 1st). */
+  data_through?: string | null;
+  data_from?: string | null;
+  partial?: boolean | null;
   [key: string]: unknown;
 }
 

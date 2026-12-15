@@ -4,9 +4,11 @@ import { DashboardPanel } from '../Dashboard/DashboardPanel';
 import { num, shortDateTime } from '../shared/format';
 import { Quiet, Tile } from '../shared/ui';
 import { Meter } from './Meter';
+import { WalletBalance } from './WalletBalance';
 
-/** Today's x402 payments against the daily cap, the entry pool and the exit reserve. */
-export function SpendCard({ status, loading, error }: { status: TradingStatus | null; loading?: boolean; error?: string | null }) {
+/** Today's x402 payments against the daily cap, the entry pool and the exit
+ * reserve, and the data wallet that pays for them. */
+export function SpendCard({ status, now, loading, error }: { status: TradingStatus | null; now: number; loading?: boolean; error?: string | null }) {
   const x = status?.x402;
   const total = money(x?.total_usdc);
   const cap = money(x?.daily_cap_usdc) ?? 0;
@@ -33,6 +35,7 @@ export function SpendCard({ status, loading, error }: { status: TradingStatus | 
             <Tile label="Entry pool" value={`${fmtUsdc(x.entry_pool_usdc)} USDC`} />
             <Tile label="Exit reserve" value={`${fmtUsdc(x.exit_reserve_usdc)} USDC`} />
           </div>
+          <WalletBalance x={x} now={now} />
         </div>
       )}
     </DashboardPanel>

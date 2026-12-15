@@ -11,6 +11,7 @@
  */
 import { apiFetch } from './api';
 import { ApiError, failure, fetchFeed } from './http';
+import type { StaleInputs } from './stale-inputs';
 
 export const TIERS = ['peer', 'large', 'creator'] as const;
 export const STATUSES = ['active', 'paused', 'dropped'] as const;
@@ -136,6 +137,8 @@ export interface ReachProperty {
 }
 
 export interface IgReach {
+  /** v1.37.9: set when a Foundry export the run read was over 26 h old. */
+  stale_inputs?: StaleInputs | null;
   run_at?: string;
   week?: string;
   properties?: ReachProperty[];

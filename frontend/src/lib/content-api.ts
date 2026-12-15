@@ -13,6 +13,7 @@ import type { SpeechBlock } from './voice-api';
 import { apiFetch } from './api';
 import { failure, fetchFeed } from './http';
 import type { AdsHold } from './commerce-api';
+import type { StaleInputs } from './stale-inputs';
 
 export interface FeedMeta {
   generated_at: string;
@@ -351,6 +352,8 @@ export interface PerformanceProperty {
 }
 
 export interface ContentPerformance extends FeedMeta {
+  /** v1.37.9: set when a Foundry export the run read was over 26 h old. */
+  stale_inputs?: StaleInputs | null;
   run_at: string;
   snapshot_generated_at?: string | null;
   properties: PerformanceProperty[];
@@ -369,6 +372,8 @@ export interface HealthAlert {
 }
 
 export interface ContentHealth extends FeedMeta {
+  /** v1.37.9: set when a Foundry export the run read was over 26 h old. */
+  stale_inputs?: StaleInputs | null;
   run_at: string;
   alerts: HealthAlert[];
   /** v1.21 (hq 0022 D6): the ads-hold verdict per flight; the Commerce view shows it. */
@@ -446,6 +451,8 @@ export interface VideoWinners {
 
 /** Weekly, Sundays (v1.9). */
 export interface ContentWinners extends FeedMeta {
+  /** v1.37.9: set when a Foundry export the run read was over 26 h old. */
+  stale_inputs?: StaleInputs | null;
   run_at: string;
   performance_run_at?: string | null;
   window_days?: number | null;

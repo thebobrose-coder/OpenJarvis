@@ -1179,6 +1179,29 @@ opening picture.
 - The G0 notes now split the studio's "beats 3, 6 have fewer than three
   sub-scenes" and "beat 4 has no main scene" lines into their own bullets.
 
+**The data wallet on the trading card, a spend row's freshness, and a feed's
+stale inputs** (`openjarvis-hermes.md` v1.37.8 §8.1, §4.8, v1.37.9 §2.1).
+Display only: no route, no write.
+
+- **Data wallet.** The Dashboard's Trading Summary and the x402 spend card on
+  `/trading` show the wallet's USDC balance, the days it lasts ("about 29 days
+  left") and the figure's age, beside the day's spend. The trader reads it
+  once a day, so a day-old figure is normal. `low_balance` adds a warning
+  line, "Low balance: add USDC to the data wallet." A failed read keeps the
+  last good figure and says "Not read since …". With no figure yet, or a
+  trader that does not export one, nothing shows. The folded status line on
+  `/trading` names the balance, and unfolds on a low or unread wallet.
+- **Billed through.** A spend ledger line that carries `data_through` says
+  "billed through <local date and time>" in its small print. A `partial` one
+  adds "earlier days of the month may be missing (from <date>)" in the
+  warning tone. A line without the fields reads as before.
+- **Stale inputs.** A feed's non-null `stale_inputs` shows its note ("Built
+  on older inputs: …") in the warning tone, the files on hover, and the
+  figures still render: under the panel title on Performance, Winners /
+  laggards, Merchant Center and Compliance, on the Content health strip, the
+  Outreach results strip, the Flights row (from `content_health`) and the
+  Fixes last-run line. `DashboardPanel` takes it as `staleInputs`.
+
 ### Changed
 
 **Upstream sync, 2026-11-30** (hq 0013; upstream `ac4feda0`, 198 commits since

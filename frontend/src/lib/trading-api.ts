@@ -142,6 +142,16 @@ export interface TradingStatus extends FeedMeta {
     entry_pool_usdc?: string;
     exit_reserve_usdc?: string;
     under_cap?: boolean;
+    /** v1.37.8 (x402 spec v1.43): the data wallet, read once per ET date, so
+     * a figure a day old is normal. All four are null before the first good
+     * read; an older trader has none of the keys. */
+    balance_usdc?: string | null;
+    balance_checked_at?: string | null;
+    /** Null when the last seven days spent nothing. */
+    days_left?: string | null;
+    low_balance?: boolean | null;
+    /** Set while the last read failed: the figures above are the last good ones. */
+    balance_read_failed_at?: string | null;
   };
   /** Absent when Hermes could not read the export (then `stale` is true). */
   sleeves?: Record<string, Sleeve>;
@@ -222,6 +232,41 @@ export function spendTone(x: TradingStatus['x402']): 'accent' | 'warning' | 'err
   const cap = money(x?.daily_cap_usdc);
   if (total == null || cap == null || cap <= 0) return 'accent';
   return Math.round(total * 1e6) * 5 >= Math.round(cap * 1e6) * 4 ? 'warning' : 'accent';
+}
+
+export const LOW_BALANCE = 'Low balance: add USDC to the data wallet.';
+
+/** The data wallet as the card shows it, or null when there is nothing to
+ * show: before the first good read, or a trader that doesn't export it. */
+export interface WalletRead {
+  /** The last good balance; null when a read failed before any succeeded. */
+  balance: number | null;
+  daysLeft: number | null;
+  checkedAt: string | null;
+  low: boolean;
+  /** The last read failed: the figures are the last good ones. */
+  failedAt: string | null;
+}
+
+export function walletRead(x: TradingStatus['x402']): WalletRead | null {
+  if (!x) return null;
+  const balance = money(x.balance_usdc);
+  const failedAt = x.balance_read_failed_at || null;
+  if (balance == null && !failedAt) return null;
+  return {
+    balance,
+    daysLeft: balance == null ? null : money(x.days_left),
+    checkedAt: x.balance_checked_at || null,
+    low: balance != null && x.low_balance === true,
+    failedAt,
+  };
+}
+
+/** "about 29 days left"; one decimal under ten days; null when unknown. */
+export function daysLeftWords(days: number | null): string | null {
+  if (days == null) return null;
+  const n = days >= 10 ? String(Math.floor(days)) : String(Math.floor(days * 10) / 10);
+  return `about ${n} day${n === '1' ? '' : 's'} left`;
 }
 
 /** "10,000.00"; "—" when missing. */
@@ -567,12 +612,15 @@ export function localizeStamps(text: string | null | undefined): string {
 
 /** The top row (kill switch, x402 spend, nightly) folds to one line only when
  * all of it is fine: both kill indicators clear, spend under 80 % of the cap,
- * a nightly report and an off-VHD copy on record. */
+ * the data wallet neither low nor unread, a nightly report and an off-VHD
+ * copy on record. */
 export function topRowGreen(status: TradingStatus | null | undefined): boolean {
   if (!status) return false;
   const k = status.kill;
   if (!k || k.local_file !== false || k.aws_flag !== false) return false;
   if (!status.x402 || status.x402.under_cap === false || spendTone(status.x402) !== 'accent') return false;
+  const w = walletRead(status.x402);
+  if (w && (w.low || w.failedAt)) return false;
   const n = status.nightly;
   return !!(n?.last_report && n.last_backup_copy);
 }

@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { SpendLedger, SpendLine } from '../../lib/commerce-api';
-import { amount, groupLines, SpendLedgerPanel } from './SpendLedgerPanel';
+import { amount, billedDate, freshnessWords, groupLines, SpendLedgerPanel } from './SpendLedgerPanel';
 
 // Invented fixtures only: this repo is public.
 const META = { generated_at: '2026-01-05T12:45:00Z', age_seconds: 60, stale: false };
@@ -106,6 +106,30 @@ describe('SpendLedgerPanel', () => {
     expect(html).toMatch(/style="color:var\(--color-error\)" data-spend-alert="aws-total" data-action="studio_paused"/);
     expect(html).toContain('Paused: prop-a, prop-b, until you delete the flags in <code>_data\\studio\\pause\\</code>.');
     expect(html).toContain('bedrock-all past 80 %');
+  });
+
+  it('a billing-read line says how far its figure goes; a partial month says what may be missing', () => {
+    const read = line({ id: 'billing-read', data_through: '2026-01-05T05:00:00Z', data_from: '2026-01-01', partial: false });
+    const partial = line({ id: 'billing-partial', data_through: '2026-01-05T05:00:00Z', data_from: '2026-01-03', partial: true });
+    expect(freshnessWords(read)).toBe(`billed through ${billedDate('2026-01-05T05:00:00Z')}`);
+    expect(freshnessWords(partial)).toBe(
+      `billed through ${billedDate('2026-01-05T05:00:00Z')} · earlier days of the month may be missing (from Jan 3)`,
+    );
+    // A plain day is shown as written, never shifted by the time zone.
+    expect(billedDate('2026-01-03')).toBe('Jan 3');
+    expect(freshnessWords(line({}))).toBeNull();
+    expect(freshnessWords(line({ data_through: null, partial: true }))).toBeNull();
+
+    const html = render({ ...LEDGER, lines: [read, partial, line({ id: 'plain' })] });
+    expect(html.match(/data-billed-through/g)).toHaveLength(2);
+    expect(html).toContain(`>billed through ${billedDate('2026-01-05T05:00:00Z')}</span>`);
+    expect(html).toMatch(/data-billed-through="true" data-partial="true" style="color:var\(--color-warning\)"/);
+    expect(html).toContain('earlier days of the month may be missing (from Jan 3)');
+  });
+
+  it('a line without the freshness fields reads as before', () => {
+    expect(render(LEDGER)).not.toContain('billed through');
+    expect(render(LEDGER)).not.toContain('data-billed-through');
   });
 
   it('says the ledger is the operator file and renders empty and no_ledger states', () => {

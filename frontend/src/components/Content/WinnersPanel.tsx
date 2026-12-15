@@ -272,6 +272,7 @@ export function WinnersPanel({
       dim
       loading={loading}
       error={error}
+      staleInputs={winners?.stale_inputs}
     >
       {!winners ? (
         <Quiet>Hermes ranks long-form posts weekly, on Sunday mornings; the first ranking hasn’t run yet.</Quiet>

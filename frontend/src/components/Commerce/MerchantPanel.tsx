@@ -5,6 +5,7 @@ import { isCollectionPatch, needsOperator } from '../../lib/fixes-api';
 import { DashboardPanel, type PanelBand, type PanelSize } from '../Dashboard/DashboardPanel';
 import { ALL_STORES, num, shortDateTime } from './format';
 import { Chip, Quiet, Tile } from '../shared/ui';
+import { StaleInputsNote } from '../shared/StaleInputsNote';
 import { SeverityChip } from './CompliancePanel';
 
 /**
@@ -292,7 +293,7 @@ export function MerchantPanel({
   const flights = showFlights ? Object.entries(adsHold?.flights ?? {}) : [];
 
   return (
-    <DashboardPanel icon={ShoppingBag} title="Merchant Center" tag="read only" size={size} band={band} loading={loading && !merchant} error={error}>
+    <DashboardPanel icon={ShoppingBag} title="Merchant Center" tag="read only" size={size} band={band} loading={loading && !merchant} error={error} staleInputs={merchant?.stale_inputs}>
       <div className="flex flex-col gap-3">
         {!merchant ? (
           <Quiet>No Merchant Center read yet.</Quiet>
@@ -313,6 +314,7 @@ export function MerchantPanel({
 
         {flights.length > 0 && (
           <div className="flex flex-col gap-1.5" data-ads-hold>
+            <StaleInputsNote inputs={adsHold?.stale_inputs} />
             <span className="text-ui-10 uppercase tracking-wide" style={{ color: 'var(--color-text-tertiary)' }}>
               Ads hold by flight
             </span>

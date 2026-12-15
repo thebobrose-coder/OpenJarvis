@@ -361,7 +361,7 @@ describe('TradingView (0014, read-only)', () => {
     expect(renderToStaticMarkup(<TradingHeader status={status()} now={NOW} />)).toContain('data-trading-header');
     expect(renderToStaticMarkup(<KillCard status={status()} config={null} />)).toContain(NO_URL_HINT);
     expect(renderToStaticMarkup(<SleeveCard name="equities" sleeve={null} />)).toContain('No status for this sleeve yet.');
-    expect(renderToStaticMarkup(<SpendCard status={null} />)).toContain('No spend reported yet.');
+    expect(renderToStaticMarkup(<SpendCard status={null} now={NOW} />)).toContain('No spend reported yet.');
     expect(renderToStaticMarkup(<NightlyCard status={null} />)).toContain('No nightly report yet.');
     expect(renderToStaticMarkup(<EquityCurve day={null} />)).toContain('No nightly report yet.');
     expect(renderToStaticMarkup(<EventsPanel status={null} />)).toContain('No events reported.');
