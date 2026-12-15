@@ -27,6 +27,13 @@ v1.36.3 (hq 0034 D-A): a dispatched run is confined to its repo, so an order
 names the data it needs in ``dataRefs`` and the dispatcher copies those files
 into the run. The names come from the dispatcher's own allowlist, read at each
 request, and are picked by the rule Hermes uses (``data_refs_for``).
+
+v1.37.11 (the operator's R1): no order on a rec the router keeps. A rec whose
+current item has ``delegate`` null is refused with 409 and the item's
+``route_reason`` (``KEPT_FALLBACK`` when the key is absent or null), so an old
+page or a second window cannot write one. A rec is also refused, with 503,
+while the index is only the proxy's last-known copy: the router's answer for
+it cannot be read then. Build it, patch classes and findings are unchanged.
 """
 
 from __future__ import annotations
@@ -65,6 +72,14 @@ SUMMARY_MAX = 6000
 # ``dataRefs`` in work-order.schema.json: 1 to 8 distinct names of this form.
 REF_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 DATA_REFS_MAX = 8
+
+# v1.37.11: what a kept rec says when its item carries no ``route_reason``.
+KEPT_FALLBACK = "kept with you by the router"
+STALE_INDEX = (
+    "Hermes's approvals feed can't be reached, so the router's answer for this"
+    " recommendation can't be checked. Nothing was written; try again when the"
+    " feed is back."
+)
 
 ACCEPTANCE = {
     ("rec", "read-only"): "Report names each affected page or template with a"
@@ -268,6 +283,15 @@ def cap_reached(root: Path, now: datetime) -> bool:
                 ran += 1
     waiting = sum(1 for state, _p, _d in _order_files(root) if state == "pending")
     return ran + waiting >= daily_cap(root)
+
+
+def kept_reason(row: dict[str, Any]) -> str:
+    """Why the router keeps a rec with the operator: the item's own
+    ``route_reason``, or the fallback for an item without one."""
+    reason = row.get("route_reason")
+    if isinstance(reason, str) and reason.strip():
+        return reason.strip()
+    return KEPT_FALLBACK
 
 
 def _clip(text: Any, n: int) -> str:
@@ -578,13 +602,17 @@ def write_order(root: Path, order: dict[str, Any]) -> Path:
 
 
 async def _served_row(kind: str, row_id: str) -> dict[str, Any]:
-    """The row as the live index serves it now: 409 when it's gone."""
+    """The row as the live index serves it now: 409 when it's gone. A rec is
+    never read from the proxy's last-known copy (v1.37.11): its lane and
+    delegate are the router's answer at each run, so a stale one is 503."""
     from openjarvis.server.waiting_routes import approvals_panel
 
     try:
         index = await approvals_panel.get("No approvals index yet")
     except HTTPException as exc:
         raise HTTPException(status_code=503, detail=str(exc.detail))
+    if kind == "rec" and index.get("stale"):
+        raise HTTPException(status_code=503, detail=STALE_INDEX)
     for item in index.get("items") or []:
         if (
             isinstance(item, dict)
@@ -621,6 +649,11 @@ async def _rec_record(
 async def post_dispatch(body: DispatchBody, request: Request):
     _local_only(request)
     row = await _served_row(body.kind, body.id)
+    if row.get("kind") == "rec" and not row.get("delegate"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"No work order on this recommendation: {kept_reason(row)}",
+        )
     if row.get("lane") != "delegate":
         raise HTTPException(status_code=400, detail="Only a delegate row is dispatched")
     delegate = row.get("delegate") or {}

@@ -18,6 +18,7 @@ import {
   laneOf,
   linkFor,
   patchHref,
+  routeReason,
   rowKey,
   rowStatusText,
   staleSources,
@@ -142,12 +143,14 @@ export function Actions({
   const status = actions.status[rowKey(item)];
   const busy = status?.kind === 'busy';
   const lane = laneOf(item);
+  // v1.37.11: why the router keeps a rec, or sends it, in Hermes's words.
+  const reason = lane === 'fyi' ? null : routeReason(item);
   // A product-copy rec is fixed, never dispatched (0024 D1).
   const fixable = item.kind === 'rec' && item.fix === true && lane !== 'fyi' && !!actions.onFix;
   // v1.34 (hq 0034 D2): a Foundry row offers Investigate and Fix on a branch.
   const choices: DispatchChoice[] = fixable
     ? [{ label: 'Fix it', title: 'The catalog fixer writes the copy as a patch in Fixes; you tick it there' }]
-    : lane === 'delegate' && item.fix !== true
+    : lane === 'delegate' && item.fix !== true && !reason?.kept
     ? dispatchChoices(item, actions.editScope === true)
     : [];
   const choice = pick == null ? null : choices[pick] ?? null;
@@ -156,7 +159,7 @@ export function Actions({
   const patchId = item.kind === 'rec' ? item.fix_patch_id : null;
   const order = workorderLabel(item.workorder);
   const done = status != null && status.kind !== 'busy' && status.kind !== 'error';
-  if (choices.length === 0 && !snoozable && !dismissable && !patchId && !order) return null;
+  if (choices.length === 0 && !snoozable && !dismissable && !patchId && !order && !reason) return null;
   return (
     <div className="flex flex-col gap-1 px-2 pb-1.5">
       {order === 'investigating' && (
@@ -231,6 +234,16 @@ export function Actions({
                 </SmallButton>
               </span>
             ))
+          )}
+          {reason && !armed && (
+            <span
+              className="text-ui-11"
+              data-route-reason={reason.kept ? 'kept' : 'delegated'}
+              style={{ color: 'var(--color-text-secondary)' }}
+              title={reason.kept ? 'The router keeps this one with you, so no work order is offered' : 'Why the router sends this one out'}
+            >
+              {reason.text}
+            </span>
           )}
           {snoozable && !armed && (
             <span className="flex items-center gap-1">

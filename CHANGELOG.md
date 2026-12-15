@@ -1202,6 +1202,23 @@ Display only: no route, no write.
   Outreach results strip, the Flights row (from `content_health`) and the
   Fixes last-run line. `DashboardPanel` takes it as `staleInputs`.
 
+**No work order on a rec the router keeps** (`openjarvis-hermes.md` v1.37.11
+§10.8, the operator's R1).
+
+- **The row says why.** A recommendation row in Waiting on you shows the
+  item's `route_reason`, Hermes's one-sentence answer from its router. A rec
+  with no `delegate` offers no Investigate and no Fix on a branch, and the
+  reason stands where the buttons would be; a row without the key, or with
+  null, says "kept with you by the router". A delegated rec keeps its buttons
+  with the reason as plain text beside them. Snooze, Fix it on a product-copy
+  rec, Build it, the review row, findings and patch classes are unchanged.
+- **The server refuses too.** `POST /api/dispatch` for a rec whose current
+  item has no `delegate` answers 409 with the reason (it answered 400 with no
+  reason before), so an old page or a second window writes nothing. While the
+  approvals feed can't be reached and only the last-known copy is in hand, a
+  rec is refused with 503 and nothing is written; a patch class dispatches
+  from that copy as before.
+
 ### Changed
 
 **Upstream sync, 2026-11-30** (hq 0013; upstream `ac4feda0`, 198 commits since

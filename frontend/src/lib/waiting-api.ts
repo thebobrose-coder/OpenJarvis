@@ -76,6 +76,23 @@ export interface WaitingItem {
   /** v1.34 (hq 0034 D2), `review` only: an edit order's commit waiting on
    * Merge or Discard. */
   review?: ReviewState | null;
+  /** v1.37.11, `rec` only: the router's answer for this rec in one sentence.
+   * Absent on an older row, null when the router gave none. */
+  route_reason?: string | null;
+}
+
+/** What a kept rec says when its item carries no `route_reason`. */
+export const KEPT_FALLBACK = 'kept with you by the router';
+
+/** The router's reason on a rec row (v1.37.11). A rec with no delegate is
+ * kept with the operator: no work order is offered and the reason, or the
+ * fallback, stands where the buttons would be. A delegated rec shows its
+ * reason, when it has one, as plain text beside the buttons. */
+export function routeReason(item: Pick<WaitingItem, 'kind' | 'delegate' | 'route_reason'>): { text: string; kept: boolean } | null {
+  if (item.kind !== 'rec') return null;
+  const reason = typeof item.route_reason === 'string' ? item.route_reason.trim() : '';
+  if (!item.delegate) return { text: reason || KEPT_FALLBACK, kept: true };
+  return reason ? { text: reason, kept: false } : null;
 }
 
 export interface WorkOrderRef {
@@ -537,6 +554,7 @@ export const BUILD_LABEL = 'Build it';
 export function dispatchChoices(item: Pick<WaitingItem, 'delegate' | 'workorder'>, editScope: boolean): DispatchChoice[] {
   const d = item.delegate;
   const label = dispatchLabel(d);
+  // No delegate, no order (v1.37.11): the router keeps the row with the operator.
   if (!d || !label) return [];
   const state = item.workorder?.state;
   if (state === 'pending' || state === 'running') return [];

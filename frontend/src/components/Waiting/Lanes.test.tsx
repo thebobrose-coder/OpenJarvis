@@ -8,11 +8,14 @@ import type { ComplianceFindings } from '../../lib/commerce-api';
 import {
   SNOOZE_DAYS,
   bellCount,
+  KEPT_FALLBACK,
+  dispatchChoices,
   dispatchLabel,
   filedRows,
   groupItems,
   laneCount,
   linkFor,
+  routeReason,
   rowStatusText,
   snoozeNote,
   type Waiting,
@@ -184,6 +187,57 @@ describe('rows', () => {
     expect(dispatchLabel(null)).toBeNull();
     expect([1, 3, 7, 14, 30].map(snoozeNote)).toEqual(['1', '3', '', '14', '30']);
     expect(linkFor(PATCH_CLASS)).toBe('/commerce?focus=abcdef654321#fixes');
+  });
+});
+
+describe('a rec the router keeps (v1.37.11)', () => {
+  const FOUNDRY = { target: 'workorder', repo: 'foundry', scope: 'edit' } as const;
+  const list = (items: WaitingItem[], lane: 'act' | 'delegate', editScope = true) =>
+    renderToStaticMarkup(
+      <WaitingListView groups={groupItems(laned({ items }), lane)} now={NOW} onOpen={noop} actions={{ ...actions, editScope, onFix: noop }} />,
+    );
+
+  it('offers no work order and shows the reason in its place', () => {
+    const html = list([item({ route_reason: 'sample reason: the operator\u2019s own' })], 'act');
+    expect(html).not.toContain('data-dispatch=');
+    expect(html).not.toContain('>Investigate<');
+    expect(html).not.toContain('Fix on a branch');
+    expect(html).toMatch(/data-route-reason="kept"[^>]*>sample reason: the operator\u2019s own</);
+    // Snooze is no order: it stays.
+    expect(html).toContain('data-snooze="rec:r-1"');
+  });
+
+  it('says the fallback on a row without the key, with null, or with blank text', () => {
+    for (const over of [{}, { route_reason: null }, { route_reason: '  ' }]) {
+      expect(list([item(over)], 'act')).toContain(`data-route-reason="kept"`);
+      expect(routeReason(item(over))).toEqual({ text: KEPT_FALLBACK, kept: true });
+    }
+    expect(list([item({})], 'act')).toContain(KEPT_FALLBACK);
+  });
+
+  it('offers none on a delegate-lane rec whose delegate is null', () => {
+    const odd = item({ lane: 'delegate', delegate: null, route_reason: 'kept: a sample' });
+    expect(dispatchChoices(odd, true)).toEqual([]);
+    const html = list([odd], 'delegate');
+    expect(html).not.toContain('data-dispatch=');
+    expect(html).toContain('kept: a sample');
+  });
+
+  it('keeps both buttons on a delegated rec, with the reason as plain text beside them', () => {
+    const html = list([item({ lane: 'delegate', delegate: FOUNDRY, route_reason: 'delegated: a sample order' })], 'delegate');
+    expect(html).toContain('>Investigate<');
+    expect(html).toContain('>Fix on a branch<');
+    expect(html).toMatch(/data-route-reason="delegated"[^>]*>delegated: a sample order</);
+    // A delegated rec with no reason shows no line.
+    expect(list([item({ lane: 'delegate', delegate: FOUNDRY })], 'delegate')).not.toContain('data-route-reason');
+  });
+
+  it('leaves Fix it on a kept product-copy rec and a patch class as they were', () => {
+    const html = list([item({ fix: true, route_reason: 'product copy: a sample' })], 'act');
+    expect(html).toContain('data-fix="rec:r-1"');
+    expect(html).toContain('product copy: a sample');
+    expect(routeReason(PATCH_CLASS)).toBeNull();
+    expect(list([PATCH_CLASS], 'delegate')).toContain('data-dispatch="patch_class:store-a:seo:foundry"');
   });
 });
 

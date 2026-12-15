@@ -396,9 +396,61 @@ def test_the_guard_reads_order_files_by_report_status(queue):
 
 
 def test_a_non_delegate_row_is_refused(queue):
-    r = _client().post("/api/dispatch", json=ACT)
+    # A rec off the delegate lane that still carries a delegate (not a shape
+    # Hermes sends): the lane check answers, as before v1.37.11.
+    queue["items"] = [{**REC, "lane": "act"}]
+    r = _client().post("/api/dispatch", json=REC)
     assert r.status_code == 400
     assert _pending(queue["root"]) == []
+
+
+@pytest.mark.parametrize("mode", [None, "investigate", "edit"])
+def test_a_rec_the_router_keeps_is_409_with_its_reason(queue, mode):
+    queue["edit"] = True
+    kept = {**ACT, "route_reason": "sample reason: the operator's own"}
+    queue["items"] = [kept]
+    # An old page still holding the row as it was when it had a delegate.
+    body = {**REC, "id": ACT["id"], **({"mode": mode} if mode else {})}
+    r = _client().post("/api/dispatch", json=body)
+    assert r.status_code == 409
+    assert r.json()["detail"] == (
+        "No work order on this recommendation: sample reason: the operator's own"
+    )
+    assert _pending(queue["root"]) == [] and queue["decisions"] == []
+
+
+@pytest.mark.parametrize("over", [{}, {"route_reason": None}, {"route_reason": " "}])
+def test_a_kept_rec_without_a_reason_says_the_fallback(queue, over):
+    queue["items"] = [{**ACT, **over}]
+    r = _client().post("/api/dispatch", json=ACT)
+    assert r.status_code == 409
+    assert r.json()["detail"].endswith(": kept with you by the router")
+    assert _pending(queue["root"]) == []
+
+
+def test_a_delegate_lane_rec_with_no_delegate_is_409_too(queue):
+    queue["items"] = [{**REC, "delegate": None}]
+    assert _client().post("/api/dispatch", json=REC).status_code == 409
+    assert _pending(queue["root"]) == []
+
+
+def test_a_delegated_rec_with_a_reason_still_dispatches(queue):
+    queue["items"] = [{**REC, "route_reason": "delegated to foundry; a sample"}]
+    r = _client().post("/api/dispatch", json=REC)
+    assert r.status_code == 200, r.text
+    assert len(_pending(queue["root"])) == 1
+
+
+def test_a_rec_is_refused_while_the_index_is_a_stale_copy(queue, monkeypatch):
+    async def stale(_msg):
+        return {"items": [REC, PATCH_CLASS], "stale": True}
+
+    monkeypatch.setattr(wr.approvals_panel, "get", stale)
+    r = _client().post("/api/dispatch", json=REC)
+    assert r.status_code == 503 and "can't be reached" in r.json()["detail"]
+    assert _pending(queue["root"]) == [] and queue["decisions"] == []
+    # A patch class is unchanged: it is not the router's to keep.
+    assert _client().post("/api/dispatch", json=PATCH_CLASS).status_code == 200
 
 
 def test_a_desk_target_writes_nothing(queue):
