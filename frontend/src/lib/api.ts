@@ -813,6 +813,9 @@ export interface ShopifyPerformanceSection {
   new_today?: { title: string; price: number | null }[];
   price_changes?: { title: string; old_price: number | null; new_price: number | null }[];
   stockouts?: { title: string }[];
+  // Contract v1.38.2: the snapshot date the three lists are measured from
+  // (`YYYY-MM-DD`); null on a store's first day, absent on an older feed.
+  compared_against?: string | null;
 }
 
 export interface SearchConsoleQuery {

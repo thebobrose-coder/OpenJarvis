@@ -1219,6 +1219,15 @@ Display only: no route, no write.
   rec is refused with 503 and nothing is written; a patch class dispatches
   from that copy as before.
 
+**The store panel names the date it compares with** (`openjarvis-hermes.md`
+v1.38.2 §3.3, hq 0017). Display only: no route, no write.
+
+- **After a gap.** When a store's `shopify.compared_against` is older than
+  yesterday (Central time), Store Performance says "Changes since <date>" once
+  above the lists, "New today" reads "New", and the empty line reads "No
+  changes since <date>." A `null` reads "First day: nothing to compare with
+  yet." Yesterday, or a feed without the key, reads as before.
+
 ### Changed
 
 **Upstream sync, 2026-11-30** (hq 0013; upstream `ac4feda0`, 198 commits since

@@ -1,7 +1,12 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { SearchConsolePage, SearchConsolePerformanceSection, SearchQueryClass } from '../../lib/api';
-import { pageLabel, storeHost, StoreSearchView } from './StorePerformancePanel';
+import type {
+  SearchConsolePage,
+  SearchConsolePerformanceSection,
+  SearchQueryClass,
+  ShopifyPerformanceSection,
+} from '../../lib/api';
+import { centralYesterday, pageLabel, storeHost, StoreSearchView, StoreShopifyView } from './StorePerformancePanel';
 
 // Invented hosts, queries and numbers only: this repo is public.
 const noop = () => {};
@@ -187,5 +192,81 @@ describe('page labels', () => {
     expect(pageLabel('https://shop.example.com/collections/all', 'shop.example.com')).toBe('/collections/all');
     expect(pageLabel('https://example.com/', 'shop.example.com')).toBe('example.com');
     expect(pageLabel('https://www.example.com/2025/a', 'shop.example.com')).toBe('www.example.com/2025/a');
+  });
+});
+
+// Contract v1.38.2 section 3.3: `compared_against` names the snapshot the diff is measured from.
+describe('StoreShopifyView compared_against', () => {
+  // 2026-03-10 17:00Z is 12:00 Central on the 10th: yesterday is 03-09.
+  const NOW = new Date('2026-03-10T17:00:00Z');
+  const shop = (over: Partial<ShopifyPerformanceSection> = {}): ShopifyPerformanceSection => ({
+    connected: true,
+    catalog_count: 12,
+    new_today: [],
+    price_changes: [],
+    stockouts: [],
+    ...over,
+  });
+  const lists: Partial<ShopifyPerformanceSection> = {
+    new_today: [{ title: 'Sample Widget', price: 5 }],
+    price_changes: [{ title: 'Sample Gadget', old_price: 4, new_price: 6 }],
+    stockouts: [{ title: 'Sample Gizmo' }],
+  };
+  const shopHtml = (s: ShopifyPerformanceSection) => renderToStaticMarkup(<StoreShopifyView shopify={s} now={NOW} />);
+
+  it('takes yesterday from Central time, not UTC', () => {
+    expect(centralYesterday(NOW)).toBe('2026-03-09');
+    // 03:00Z on the 10th is still the evening of the 9th in Central.
+    expect(centralYesterday(new Date('2026-03-10T03:00:00Z'))).toBe('2026-03-08');
+    expect(centralYesterday(new Date('2026-01-01T18:00:00Z'))).toBe('2025-12-31');
+  });
+
+  it('reads as before when the snapshot is yesterday, and when the key is absent', () => {
+    const absentEmpty = shopHtml(shop());
+    const absentFull = shopHtml(shop(lists));
+    expect(absentEmpty).toContain('No changes since yesterday.');
+    expect(absentFull).toContain('New today (1)');
+    expect(absentFull).toContain('Price changes (1)');
+    expect(absentFull).toContain('Stockouts (1)');
+    expect(absentFull).not.toContain('Changes since');
+    expect(shopHtml(shop({ compared_against: '2026-03-09' }))).toBe(absentEmpty);
+    expect(shopHtml(shop({ ...lists, compared_against: '2026-03-09' }))).toBe(absentFull);
+  });
+
+  it('names the date when the snapshot is older than yesterday', () => {
+    const html = shopHtml(shop({ compared_against: '2026-03-04', stockouts: [{ title: 'Sample Gizmo' }] }));
+    expect(html).toContain('Changes since Mar 4');
+    expect(html.match(/Changes since/g)).toHaveLength(1);
+    expect(html).toContain('Stockouts (1)');
+    expect(html).not.toContain('since yesterday');
+
+    const full = shopHtml(shop({ ...lists, compared_against: '2026-03-04' }));
+    expect(full).toContain('New (1)');
+    expect(full).not.toContain('New today');
+    expect(full.match(/Changes since/g)).toHaveLength(1);
+
+    const empty = shopHtml(shop({ compared_against: '2026-03-04' }));
+    expect(empty).toContain('No changes since Mar 4.');
+    expect(empty).not.toContain('since yesterday');
+  });
+
+  it('adds the year when the snapshot is from another year', () => {
+    const html = renderToStaticMarkup(
+      <StoreShopifyView shopify={shop({ compared_against: '2025-12-28' })} now={new Date('2026-01-03T18:00:00Z')} />,
+    );
+    expect(html).toContain('No changes since Dec 28, 2025.');
+  });
+
+  it('says first day when there is no snapshot to compare with', () => {
+    const html = shopHtml(shop({ compared_against: null }));
+    expect(html).toContain('First day: nothing to compare with yet.');
+    expect(html).not.toContain('since yesterday');
+  });
+
+  it('reads as before on a date it cannot place: today, the future, or not a date', () => {
+    const normal = shopHtml(shop());
+    for (const v of ['2026-03-10', '2026-04-01', 'soon']) {
+      expect(shopHtml(shop({ compared_against: v }))).toBe(normal);
+    }
   });
 });

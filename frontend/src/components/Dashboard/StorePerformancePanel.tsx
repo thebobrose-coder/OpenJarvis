@@ -9,6 +9,7 @@ import type {
   SearchConsoleQuery,
   SearchPageClass,
   SearchQueryClass,
+  ShopifyPerformanceSection,
   StorePerformancePayload,
   StorePerformanceEntry,
 } from '../../lib/api';
@@ -17,6 +18,110 @@ import { DashboardPanel } from './DashboardPanel';
 import { FeedAge } from './FeedAge';
 
 const REFRESH_MS = 30 * 60 * 1000;
+
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** Yesterday's date in Central time, `YYYY-MM-DD`: the snapshot a normal day is compared with. */
+export function centralYesterday(now: Date): string {
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Chicago',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+  const [y, m, d] = today.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10);
+}
+
+/** "Dec 22"; the year is added when it is not this year's. */
+function dayLabel(day: string, thisYear: string): string {
+  const [y, m, d] = day.split('-');
+  const label = `${MONTHS[Number(m) - 1] ?? m} ${Number(d)}`;
+  return y === thisYear ? label : `${label}, ${y}`;
+}
+
+/**
+ * The catalog diff, pure. `compared_against` (contract v1.38.2 section 3.3) is
+ * the snapshot date the three lists are measured from: yesterday on a normal
+ * day, older after a gap, null on a store's first day, absent on an old feed.
+ */
+export function StoreShopifyView({ shopify, now = new Date() }: { shopify: ShopifyPerformanceSection; now?: Date }) {
+  const against = shopify.compared_against;
+  const yesterday = centralYesterday(now);
+  const since =
+    typeof against === 'string' && ISO_DAY.test(against) && against < yesterday
+      ? dayLabel(against, yesterday.slice(0, 4))
+      : null;
+  const empty =
+    (shopify.new_today?.length ?? 0) === 0 &&
+    (shopify.price_changes?.length ?? 0) === 0 &&
+    (shopify.stockouts?.length ?? 0) === 0;
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="text-ui-11" style={{ color: 'var(--color-text-tertiary)' }}>
+        {shopify.catalog_count} products tracked
+      </div>
+      {empty ? (
+        <p style={{ color: 'var(--color-text-tertiary)' }}>
+          {against === null
+            ? 'First day: nothing to compare with yet.'
+            : since
+              ? `No changes since ${since}.`
+              : 'No changes since yesterday.'}
+        </p>
+      ) : (
+        <>
+          {since && (
+            <div className="text-ui-11" style={{ color: 'var(--color-text-secondary)' }}>
+              Changes since {since}
+            </div>
+          )}
+          {shopify.new_today && shopify.new_today.length > 0 && (
+            <div>
+              <div className="text-ui-10 uppercase tracking-wide mb-1" style={{ color: 'var(--color-text-tertiary)' }}>
+                {since ? 'New' : 'New today'} ({shopify.new_today.length})
+              </div>
+              {shopify.new_today.slice(0, 5).map((p, i) => (
+                <div key={i}>{p.title}</div>
+              ))}
+            </div>
+          )}
+          {shopify.price_changes && shopify.price_changes.length > 0 && (
+            <div>
+              <div className="text-ui-10 uppercase tracking-wide mb-1" style={{ color: 'var(--color-text-tertiary)' }}>
+                Price changes ({shopify.price_changes.length})
+              </div>
+              {shopify.price_changes.slice(0, 5).map((p, i) => (
+                <div key={i} className="flex items-center gap-1.5">
+                  {p.new_price != null && p.old_price != null && p.new_price > p.old_price ? (
+                    <TrendingUp size={11} style={{ color: 'var(--color-error)' }} />
+                  ) : (
+                    <TrendingDown size={11} style={{ color: 'var(--color-success)' }} />
+                  )}
+                  <span>
+                    {p.title}: {p.old_price} → {p.new_price}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          {shopify.stockouts && shopify.stockouts.length > 0 && (
+            <div>
+              <div className="text-ui-10 uppercase tracking-wide mb-1" style={{ color: 'var(--color-error)' }}>
+                Stockouts ({shopify.stockouts.length})
+              </div>
+              {shopify.stockouts.slice(0, 5).map((p, i) => (
+                <div key={i}>{p.title}</div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
 
 function StoreSection({ store }: { store: StorePerformanceEntry }) {
   const { shopify, search_console: gsc } = store;
@@ -37,58 +142,7 @@ function StoreSection({ store }: { store: StorePerformanceEntry }) {
         ) : shopify.error ? (
           <p style={{ color: 'var(--color-error)' }}>{shopify.error}</p>
         ) : (
-          <div className="flex flex-col gap-2">
-            <div className="text-ui-11" style={{ color: 'var(--color-text-tertiary)' }}>
-              {shopify.catalog_count} products tracked
-            </div>
-            {(shopify.new_today?.length ?? 0) === 0 &&
-            (shopify.price_changes?.length ?? 0) === 0 &&
-            (shopify.stockouts?.length ?? 0) === 0 ? (
-              <p style={{ color: 'var(--color-text-tertiary)' }}>No changes since yesterday.</p>
-            ) : (
-              <>
-                {shopify.new_today && shopify.new_today.length > 0 && (
-                  <div>
-                    <div className="text-ui-10 uppercase tracking-wide mb-1" style={{ color: 'var(--color-text-tertiary)' }}>
-                      New today ({shopify.new_today.length})
-                    </div>
-                    {shopify.new_today.slice(0, 5).map((p, i) => (
-                      <div key={i}>{p.title}</div>
-                    ))}
-                  </div>
-                )}
-                {shopify.price_changes && shopify.price_changes.length > 0 && (
-                  <div>
-                    <div className="text-ui-10 uppercase tracking-wide mb-1" style={{ color: 'var(--color-text-tertiary)' }}>
-                      Price changes ({shopify.price_changes.length})
-                    </div>
-                    {shopify.price_changes.slice(0, 5).map((p, i) => (
-                      <div key={i} className="flex items-center gap-1.5">
-                        {p.new_price != null && p.old_price != null && p.new_price > p.old_price ? (
-                          <TrendingUp size={11} style={{ color: 'var(--color-error)' }} />
-                        ) : (
-                          <TrendingDown size={11} style={{ color: 'var(--color-success)' }} />
-                        )}
-                        <span>
-                          {p.title}: {p.old_price} → {p.new_price}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {shopify.stockouts && shopify.stockouts.length > 0 && (
-                  <div>
-                    <div className="text-ui-10 uppercase tracking-wide mb-1" style={{ color: 'var(--color-error)' }}>
-                      Stockouts ({shopify.stockouts.length})
-                    </div>
-                    {shopify.stockouts.slice(0, 5).map((p, i) => (
-                      <div key={i}>{p.title}</div>
-                    ))}
-                  </div>
-                )}
-              </>
-            )}
-          </div>
+          <StoreShopifyView shopify={shopify} />
         )}
       </div>
 
